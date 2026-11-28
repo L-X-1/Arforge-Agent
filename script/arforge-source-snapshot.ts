@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto"
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises"
 import path from "node:path"
+import { promisify } from "node:util"
 import { canonicalJson, sha256Text } from "./arforge-governance"
 
 /** Input freshness only: this artifact neither grants permission nor accepts a feature. */
@@ -22,13 +23,23 @@ type Body = Readonly<{
 }>
 export type SourceSnapshot = Body & Readonly<{ digest: string }>
 
-const git = (root: string, args: string[]) =>
-  execFileSync("git", args, {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 30_000,
-  })
+const execGit = promisify(execFile)
+async function git(root: string, args: string[], missingHead = false) {
+  try {
+    const { stdout } = await execGit("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: missingHead ? 10_000 : 30_000,
+      windowsHide: true,
+    })
+    return stdout
+  } catch (error) {
+    if (missingHead && isRecord(error) && error.code === 1) return ""
+    const message = error instanceof Error ? error.message.trim() : String(error)
+    throw new Error(`git ${args.join(" ")} failed: ${message}`, { cause: error })
+  }
+}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 const absent = (error: unknown) => isRecord(error) && error.code === "ENOENT"
@@ -43,7 +54,7 @@ const safeRelative = (value: string) =>
 
 async function repositoryRoot(input: string) {
   const root = await realpath(path.resolve(input))
-  const top = await realpath(git(root, ["rev-parse", "--show-toplevel"]).trim())
+  const top = await realpath((await git(root, ["rev-parse", "--show-toplevel"])).trim())
   if (root !== top) throw new Error("snapshot root must be the Git working-tree root")
   return root
 }
@@ -82,23 +93,19 @@ export function parseGitStatus(output: string) {
   return statuses
 }
 
-function inventory(root: string) {
+async function inventory(root: string) {
+  // Await process exit and pipe drainage without blocking the Bun event loop.
+  const files = await git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
   const paths = [
     ...new Set(
-      git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+      files
         .split("\0")
         .filter((name) => name && name !== SOURCE_SNAPSHOT_PATH),
     ),
   ].sort(compareText)
-  const statuses = parseGitStatus(git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
-  const head = spawnSync("git", ["rev-parse", "--verify", "HEAD"], {
-    cwd: root,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 10_000,
-  })
-  if (head.error) throw head.error
-  return { head: head.status === 0 ? head.stdout.trim() : null, paths, statuses }
+  const statuses = parseGitStatus(await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
+  const head = await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], true)
+  return { head: head.trim() || null, paths, statuses }
 }
 
 async function inputEntry(root: string, relative: string, gitStatus: string): Promise<Entry> {
@@ -161,7 +168,7 @@ export async function readDeclaredJson(rootInput: string, relative: string): Pro
 
 export async function buildSourceSnapshot(rootInput: string): Promise<SourceSnapshot> {
   const root = await repositoryRoot(rootInput)
-  const start = inventory(root)
+  const start = await inventory(root)
   const entries: Entry[] = []
   // Bound open files/memory; each file is streamed, not read into a giant buffer.
   for (let index = 0; index < start.paths.length; index += 8) {
@@ -171,7 +178,7 @@ export async function buildSourceSnapshot(rootInput: string): Promise<SourceSnap
       )),
     )
   }
-  const end = inventory(root)
+  const end = await inventory(root)
   const inventoryKey = (value: typeof start) =>
     canonicalJson({
       head: value.head,
