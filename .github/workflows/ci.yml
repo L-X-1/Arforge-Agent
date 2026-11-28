@@ -108,6 +108,8 @@ jobs:
       - name: Check final acceptance runner cleanup
         shell: powershell
         run: .\scripts\run_final_acceptance_suite.test.ps1
+      - name: Install the locked App test dependencies
+        run: bun install --frozen-lockfile
       - name: Check desktop acceptance fixture disposal
         working-directory: packages/app
         run: bun test ./e2e/acceptance-profile-cleanup.test.ts
