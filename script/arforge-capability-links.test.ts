@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
-import os from "node:os"
 import path from "node:path"
 import { canonicalJson, sha256Text } from "./arforge-governance"
 import { validateCapabilityLinks, CAPABILITY_LINKS_PATH } from "./arforge-capability-links"
 
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-capability-links-"))
+async function fixture(root: string) {
   const inputs = ["old.py", "owner.ts", "test.ts"]
   for (const file of inputs) await writeFile(path.join(root, file), file)
   await writeFile(path.join(root, "result.json"), '{"result":"fixture-only"}')
@@ -41,7 +40,8 @@ async function fixture() {
 }
 
 test("fresh reported results never become functional acceptance", async () => {
-  const { root } = await fixture()
+  await using temp = await tmpdir()
+  const { root } = await fixture(temp.path)
   const report = await validateCapabilityLinks(root)
   expect(report.valid).toBe(true)
   expect(report.records[0]?.evidence_state).toBe("current-reported-pass")
@@ -49,7 +49,8 @@ test("fresh reported results never become functional acceptance", async () => {
 })
 
 test("unrelated edits do not expire declared capability inputs; related same-size edits do", async () => {
-  const { root } = await fixture()
+  await using temp = await tmpdir()
+  const { root } = await fixture(temp.path)
   await writeFile(path.join(root, "unrelated.ts"), "change")
   expect((await validateCapabilityLinks(root)).valid).toBe(true)
   await writeFile(path.join(root, "owner.ts"), "OWNER.TS")
@@ -59,7 +60,8 @@ test("unrelated edits do not expire declared capability inputs; related same-siz
 })
 
 test("manifest validation is read-only, pending records stay pending", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   Reflect.deleteProperty(manifest.records[0]!, "receipt")
   await save()
   const before = await readFile(path.join(root, CAPABILITY_LINKS_PATH), "utf8")
@@ -68,14 +70,16 @@ test("manifest validation is read-only, pending records stay pending", async () 
 })
 
 test("changed expectation invalidates a receipt even when sources are unchanged", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   manifest.records[0]!.scenarios[0]!.expected = "exit 0"
   await save()
   expect((await validateCapabilityLinks(root)).valid).toBe(false)
 })
 
 test("duplicate acceptance IDs and aliases cannot double count", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   manifest.records.push(manifest.records[0]!)
   await save()
   expect((await validateCapabilityLinks(root)).valid).toBe(false)
@@ -85,7 +89,8 @@ test("duplicate acceptance IDs and aliases cannot double count", async () => {
 })
 
 test("missing input bindings, evidence tamper and unbound scenarios fail closed", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   const receipt = manifest.records[0]!.receipt
   receipt.inputs.pop()
   await save()
@@ -101,7 +106,8 @@ test("missing input bindings, evidence tamper and unbound scenarios fail closed"
 })
 
 test("malformed documents and traversal return findings instead of throwing", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   manifest.records[0]!.owner.path = "../outside.ts"
   await save()
   expect((await validateCapabilityLinks(root)).valid).toBe(false)
@@ -110,8 +116,10 @@ test("malformed documents and traversal return findings instead of throwing", as
 })
 
 test("linked parent paths cannot bind external source inputs", async () => {
-  const { root, manifest, save } = await fixture()
-  const outside = await mkdtemp(path.join(os.tmpdir(), "arforge-link-outside-"))
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
+  await using outsideTemp = await tmpdir()
+  const outside = outsideTemp.path
   await writeFile(path.join(outside, "owner.ts"), "external")
   await symlink(outside, path.join(root, "linked"), process.platform === "win32" ? "junction" : "dir")
   manifest.records[0]!.owner.path = "linked/owner.ts"
@@ -124,7 +132,8 @@ test("linked parent paths cannot bind external source inputs", async () => {
 })
 
 test("unknown acceptance flags are rejected, failed results are reported without accepting", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   Object.assign(manifest.records[0]!, { accepted: true })
   await save()
   expect((await validateCapabilityLinks(root)).valid).toBe(false)
@@ -137,7 +146,8 @@ test("unknown acceptance flags are rejected, failed results are reported without
 })
 
 test("user-facing read-only CLI emits parseable reports and nonzero for broken bindings", async () => {
-  const { root, manifest, save } = await fixture()
+  await using temp = await tmpdir()
+  const { root, manifest, save } = await fixture(temp.path)
   const run = () =>
     spawnSync(
       process.execPath,

@@ -63,6 +63,18 @@ bun run cli repo-scale buildRepoScaleReport --path packages/core/src/analysis --
 
 **Web 开发**使用两个终端。在根目录运行 `bun run cli serve --hostname 127.0.0.1 --port 4096`，另一个终端在 `packages/app` 运行 `bun run dev --host 127.0.0.1 --port 4444`。浏览器打开 `http://127.0.0.1:4444`，确认工作台连接的是本机 4096 端口的后端。桌面版自行管理本地后端生命周期。[App 开发约定](../packages/app/AGENTS.md) · [服务入口](../packages/arforge/src/cli/cmd/serve.ts)
 
+### Windows 使用版与临时文件
+
+从仓库根目录调用 `packages/desktop/scripts/build-usage-win.ps1`，用 `-OutputRoot` 指定使用版的绝对路径。脚本在打包成功和失败后都回收本次暂存目录。失败时也会回收本次发布的半成品。成功后，验收从成品目录读取 `source-manifest.json`、`local-delivery.json` 和待验收回执。
+
+完成实际运行验收并更新桌面快捷方式后，调用下列命令预览清理范围。去掉 `-WhatIf` 即可执行。命令会核验快捷方式目标、通过的验收回执和当前包的关键文件，再处理同一使用版目录内早于当前版本的旧成品。
+
+```powershell
+./packages/desktop/scripts/prune-usage-versions-win.ps1 -OutputRoot 'E:\APPS\Arforge' -ActiveShortcutPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Arforge 使用版.lnk') -WhatIf
+```
+
+`scripts/run_final_acceptance_suite.ps1` 为每次测试创建独立临时目录，等子进程退出后回收，结果 JSON 和日志留在指定结果目录。桌面验收在关停自己启动的程序和服务后回收临时工作区和用户配置。需要复查配置时可显式设置 `ARFORGE_KEEP_ACCEPTANCE_PROFILE=1`。桌面浏览器冒烟测试用 `bun packages/desktop/scripts/run-browser-smoke.ts embed` 或 `bun packages/desktop/scripts/run-browser-smoke.ts workbench` 启动，会等 Electron 退出后回收测试包和配置。验收报告与截图写入对应证据目录。
+
 ## 验证设计与证据
 
 | 要检验的性质 | 操作或条件 | 判定依据 |

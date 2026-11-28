@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import {
@@ -13,8 +13,7 @@ const reportPath = "docs/evidence/implementation/python-leaf-consumers.v1.json"
 const attestationPath = "docs/evidence/implementation/attestations/python-leaf-consumers.v1.sha256"
 const pythonLedgerAttestationPath = "docs/evidence/implementation/attestations/python-ledger.v1.sha256"
 
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-python-consumer-audit-"))
+async function fixture(root: string) {
   await mkdir(path.join(root, "arforge"), { recursive: true })
   await mkdir(path.join(root, "scripts"), { recursive: true })
   await mkdir(path.join(root, "tests"), { recursive: true })
@@ -45,7 +44,8 @@ async function fixture() {
 }
 
 test("audit records remaining legacy consumers and binds the TS owners", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   const generated = await writePythonConsumerAudit(root)
   expect(generated.target_count).toBe(2)
   expect(generated.remaining_consumer_count).toBe(4)
@@ -77,7 +77,8 @@ test("audit records remaining legacy consumers and binds the TS owners", async (
 })
 
 test("TS runtime Python imports fail closed", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonConsumerAudit(root)
   await writeFile(path.join(root, "packages/core/src/forbidden.ts"), 'import "arforge.trust_screen"\n')
   const report = await validatePythonConsumerAudit(root)
@@ -86,7 +87,8 @@ test("TS runtime Python imports fail closed", async () => {
 })
 
 test("detects dynamically assembled legacy module references", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writeFile(
     path.join(root, "scripts/legacy-audit.py"),
     'TRUST = "arforge." + "trust_screen"\nWORKSPACE = "arforge." + "workspace_roots"\n',
@@ -108,7 +110,8 @@ test("detects dynamically assembled legacy module references", async () => {
 })
 
 test("source drift and a stale attestation are rejected", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonConsumerAudit(root)
   await writeFile(path.join(root, "arforge/trust_screen.py"), "def changed():\n    return False\n")
   const report = await validatePythonConsumerAudit(root)
@@ -120,14 +123,16 @@ test("source drift and a stale attestation are rejected", async () => {
 })
 
 test("the audit builder is deterministic", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   const first = await buildPythonConsumerAudit(root)
   const second = await buildPythonConsumerAudit(root)
   expect(JSON.stringify(first)).toBe(JSON.stringify(second))
 })
 
 test("retirement review digest fails closed when deletion evidence is tampered", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonConsumerAudit(root)
   const report = JSON.parse(await readFile(path.join(root, reportPath), "utf8")) as {
     retirement_review: { deletion_authorized: boolean }

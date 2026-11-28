@@ -93,6 +93,25 @@ jobs:
           ARFORGE_DB: ":memory:"
         run: node bin/arforge.js doctor --no-require-postgres --json
 
+  windows-usage-lifecycle:
+    name: Windows usage and acceptance cleanup
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - name: Check usage staging and version retention
+        shell: powershell
+        run: .\packages\desktop\scripts\usage-storage-win.test.ps1
+      - name: Check final acceptance runner cleanup
+        shell: powershell
+        run: .\scripts\run_final_acceptance_suite.test.ps1
+      - name: Check desktop acceptance fixture disposal
+        working-directory: packages/app
+        run: bun test ./e2e/acceptance-profile-cleanup.test.ts
+
   typescript-quality:
     name: TypeScript lint and brand contracts
     runs-on: ubuntu-latest

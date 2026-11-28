@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { statSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { tmpdir } from "node:os"
@@ -11,10 +11,10 @@ const legacyDesktopEntry = "resources/linux/arforge-desktop.desktop"
 test("ships the built Windows sandbox helper outside ASAR", async () => {
   const output = await mkdtemp(path.join(tmpdir(), "arforge-sandbox-resource-"))
   const executable = path.join(output, "arforge-sandbox.exe")
-  await writeFile(executable, "Windows helper build fixture")
   const previous = process.env.ARFORGE_NODE_OUT
-  process.env.ARFORGE_NODE_OUT = output
   try {
+    await writeFile(executable, "Windows helper build fixture")
+    process.env.ARFORGE_NODE_OUT = output
     const config = (await import("./electron-builder.config.ts?windows-sandbox=resource")).default
     expect(config.win?.extraResources).toContainEqual({
       from: executable,
@@ -27,6 +27,7 @@ test("ships the built Windows sandbox helper outside ASAR", async () => {
   } finally {
     if (previous === undefined) delete process.env.ARFORGE_NODE_OUT
     else process.env.ARFORGE_NODE_OUT = previous
+    await rm(output, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   }
 })
 
@@ -170,6 +171,7 @@ test("actual resource copy retains the compiled SDK dependency closure", async (
   } finally {
     if (previous === undefined) delete process.env.ARFORGE_DESKTOP_OUT
     else process.env.ARFORGE_DESKTOP_OUT = previous
+    await rm(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   }
 })
 

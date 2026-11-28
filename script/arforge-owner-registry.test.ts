@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { canonicalJson, sha256Text } from "./arforge-governance"
@@ -44,8 +44,7 @@ const makeRegistry = (manifestDigest: string) => ({
   })),
 })
 
-async function writeFixture(registryOverride?: (registry: ReturnType<typeof makeRegistry>) => void) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-owner-registry-"))
+async function writeFixture(root: string, registryOverride?: (registry: ReturnType<typeof makeRegistry>) => void) {
   await mkdir(path.join(root, "docs/evidence/implementation/attestations"), { recursive: true })
   await mkdir(path.join(root, "src"), { recursive: true })
   await writeFile(
@@ -63,14 +62,16 @@ async function writeFixture(registryOverride?: (registry: ReturnType<typeof make
 }
 
 test("valid owner registry passes and binds to manifest", async () => {
-  const report = await validateOwnerRegistry(await writeFixture())
+  await using temp = await tmpdir()
+  const report = await validateOwnerRegistry(await writeFixture(temp.path))
   expect(report.valid).toBe(true)
   expect(report.findings).toHaveLength(0)
 })
 
 test("duplicate domain is rejected", async () => {
+  await using temp = await tmpdir()
   const report = await validateOwnerRegistry(
-    await writeFixture((registry) => {
+    await writeFixture(temp.path, (registry) => {
       registry.entries.push({ ...registry.entries[0] })
     }),
   )
@@ -79,8 +80,9 @@ test("duplicate domain is rejected", async () => {
 })
 
 test("Python runtime owner and missing path are rejected", async () => {
+  await using temp = await tmpdir()
   const report = await validateOwnerRegistry(
-    await writeFixture((registry) => {
+    await writeFixture(temp.path, (registry) => {
       registry.entries[0].executor_owner.path = "arforge/legacy.py"
     }),
   )
@@ -90,7 +92,8 @@ test("Python runtime owner and missing path are rejected", async () => {
 })
 
 test("stale detached attestation is rejected", async () => {
-  const root = await writeFixture()
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path)
   await writeFile(path.join(root, attestationPath), "sha256:stale\n")
   const report = await validateOwnerRegistry(root)
   expect(report.valid).toBe(false)
@@ -98,8 +101,9 @@ test("stale detached attestation is rejected", async () => {
 })
 
 test("owner symbol drift is rejected even when the file still exists", async () => {
+  await using temp = await tmpdir()
   const report = await validateOwnerRegistry(
-    await writeFixture((registry) => {
+    await writeFixture(temp.path, (registry) => {
       registry.entries[0].service_owner.symbols = ["MissingService"]
     }),
   )
@@ -108,7 +112,8 @@ test("owner symbol drift is rejected even when the file still exists", async () 
 })
 
 test("governed source rejects a forbidden parallel Python bridge export", async () => {
-  const root = await writeFixture()
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path)
   await writeFile(path.join(root, "src/owner.ts"), "export const Schema = true\nexport const Service = true\nexport const Store = true\nexport const Writer = true\nexport const Executor = true\nexport const PythonBridge = true\n")
   const report = await validateOwnerRegistry(root)
   expect(report.valid).toBe(false)

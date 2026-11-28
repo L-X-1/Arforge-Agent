@@ -1,8 +1,9 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createServer as createHttpServer } from "node:http"
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { finishAcceptance, ownAcceptanceChild } from "./acceptance-profile-cleanup"
 
 const root = resolve(import.meta.dir, "../../..")
 const desktopRoot = join(root, "packages/desktop")
@@ -188,16 +189,10 @@ const workspace = join(temp, "workspace")
 const profile = join(temp, "electron-profile")
 const databasePath = join(temp, "runtime-insight.db")
 const target = "runtime-review.txt"
-await Promise.all([
-  mkdir(home, { recursive: true }),
-  mkdir(workspace, { recursive: true }),
-  mkdir(profile, { recursive: true }),
-])
-
-let appProcess: ChildProcess | undefined
 let cdp: CdpClient | undefined
 let pendingLLM: Awaited<ReturnType<typeof createPendingLLM>> | undefined
 let failure: unknown
+const shutdown: Array<() => Promise<void>> = []
 let report: Record<string, unknown> = {
   schema_version: 1,
   passed: false,
@@ -206,6 +201,9 @@ let report: Record<string, unknown> = {
 }
 
 try {
+  await mkdir(home, { recursive: true })
+  await mkdir(workspace, { recursive: true })
+  await mkdir(profile, { recursive: true })
   pendingLLM = await createPendingLLM()
   await configurePendingWorkspace(workspace, pendingLLM.url)
   const seed = spawnSync(
@@ -249,7 +247,7 @@ try {
 
   let appStdout = ""
   let appStderr = ""
-  appProcess = spawn(appExe, ["--remote-debugging-port=0", `--user-data-dir=${profile}`, ...appArguments], {
+  const appProcess = spawn(appExe, ["--remote-debugging-port=0", `--user-data-dir=${profile}`, ...appArguments], {
     cwd: workspace,
     env: {
       ...process.env,
@@ -267,6 +265,7 @@ try {
   })
   appProcess.stdout?.on("data", (chunk) => (appStdout += String(chunk)))
   appProcess.stderr?.on("data", (chunk) => (appStderr += String(chunk)))
+  await ownAcceptanceChild(appProcess, shutdown, () => cdp?.close())
 
   const devToolsPortPaths = [join(profile, "DevToolsActivePort"), join(profile, "session", "DevToolsActivePort")]
   const deadline = Date.now() + 120_000
@@ -300,7 +299,7 @@ try {
         }
       } catch {}
     }
-    if (appProcess.exitCode !== null) break
+    if (appProcess.exitCode !== null || appProcess.signalCode !== null) break
     await sleep(250)
   }
   if (!endpoint)
@@ -801,17 +800,18 @@ try {
   failure = error
   report = { ...report, error: error instanceof Error ? error.message : String(error) }
 } finally {
-  cdp?.close()
-  if (appProcess?.pid && appProcess.exitCode === null) {
-    if (process.platform === "win32")
-      spawnSync("taskkill", ["/PID", String(appProcess.pid), "/T", "/F"], { windowsHide: true })
-    else appProcess.kill("SIGTERM")
-  }
-  if (process.env.ARFORGE_KEEP_ACCEPTANCE_PROFILE !== "1") {
-    await sleep(250)
-    await rm(temp, { recursive: true, force: true }).catch(() => undefined)
-  }
-  if (pendingLLM) await new Promise<void>((done) => pendingLLM!.server.close(() => done()))
+  await finishAcceptance(temp, [
+    ...shutdown,
+    async () => {
+      const server = pendingLLM?.server
+      if (!server) return
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+    },
+  ], failure).catch((error) => {
+    failure = error
+    report = { ...report, passed: false, cleanup_error: String(error) }
+  })
 }
 
 await mkdir(join(root, "artifacts"), { recursive: true })

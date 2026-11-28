@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { validatePythonTestsLedger, writePythonTestsLedger } from "./arforge-python-tests-ledger"
 
 const ledgerPath = "docs/evidence/implementation/legacy-python-tests.json"
 
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-python-tests-ledger-"))
+async function fixture(root: string) {
   await mkdir(path.join(root, "tests/legacy_script"), { recursive: true })
   await mkdir(path.join(root, "arforge/acceptance/projects/demo/tests/integration"), { recursive: true })
   await mkdir(path.join(root, ".codex-tmp/tests"), { recursive: true })
@@ -32,7 +31,8 @@ async function fixture() {
 }
 
 test("generator scopes test and acceptance assets and excludes snapshots", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   const generated = await writePythonTestsLedger(root)
   expect(generated.python_file_count).toBe(3)
   expect(generated.test_leaf_count).toBeGreaterThan(0)
@@ -42,7 +42,8 @@ test("generator scopes test and acceptance assets and excludes snapshots", async
 })
 
 test("source drift is rejected", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonTestsLedger(root)
   await writeFile(path.join(root, "tests/test_sample.py"), "def test_changed():\n    assert False\n")
   const report = await validatePythonTestsLedger(root)
@@ -51,7 +52,8 @@ test("source drift is rejected", async () => {
 })
 
 test("tampered leaf projection and stale attestation are rejected", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonTestsLedger(root)
   const artifact = JSON.parse(await readFile(path.join(root, ledgerPath), "utf8")) as { test_leaves: Array<Record<string, unknown>> }
   artifact.test_leaves[0].leaf_id = artifact.test_leaves[1].leaf_id

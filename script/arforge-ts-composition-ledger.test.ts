@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { canonicalJson, sha256Text } from "./arforge-governance"
@@ -14,8 +14,7 @@ const ownerPath = "docs/evidence/implementation/owner-registry.v1.json"
 const topologyPath = "docs/evidence/implementation/ts-session-composition.v1.json"
 const attestationPath = "docs/evidence/implementation/attestations/ts-session-composition.v1.sha256"
 
-const writeFixture = async (files: Record<string, string>) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-ts-composition-"))
+const writeFixture = async (root: string, files: Record<string, string>) => {
   await mkdir(path.join(root, "docs/evidence/implementation/attestations"), { recursive: true })
   const registry = {
     schema_version: "1.0",
@@ -46,7 +45,8 @@ const validFiles = {
 }
 
 test("deterministic topology artifact records a single service binding and canonical Formal adapter", async () => {
-  const root = await writeFixture(validFiles)
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, validFiles)
   const first = await buildTsCompositionArtifact(root)
   const second = await buildTsCompositionArtifact(root)
   expect(canonicalJson(first)).toBe(canonicalJson(second))
@@ -59,7 +59,8 @@ test("deterministic topology artifact records a single service binding and canon
 })
 
 test("composition provider resolution follows the builder span instead of line proximity", async () => {
-  const root = await writeFixture({
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, {
     ...validFiles,
     "packages/arforge/src/server/root.ts": [
       'import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"',
@@ -79,7 +80,8 @@ test("composition provider resolution follows the builder span instead of line p
 })
 
 test("validator rejects a direct runner service bypass outside canonical executor files", async () => {
-  const root = await writeFixture({
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, {
     ...validFiles,
     "packages/arforge/src/session/caller.ts":
       "import { SessionRunner } from '@arforge-ai/core/session/runner'\nexport const bypass = SessionRunner.Service\n",
@@ -91,7 +93,8 @@ test("validator rejects a direct runner service bypass outside canonical executo
 })
 
 test("validator rejects a restored Mature provider and runner even at the old privileged path", async () => {
-  const root = await writeFixture({
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, {
     ...validFiles,
     "packages/arforge/src/server/root.ts": validFiles["packages/arforge/src/server/root.ts"]
       .replaceAll("SessionExecutionFormal", "SessionExecutionMature")
@@ -107,7 +110,8 @@ test("validator rejects a restored Mature provider and runner even at the old pr
 })
 
 test("validator rejects an unresolved composition provider", async () => {
-  const root = await writeFixture({
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, {
     "packages/arforge/src/session/entry.ts": validFiles["packages/arforge/src/session/entry.ts"],
     "packages/arforge/src/server/root.ts":
       'import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"\nimport { SessionExecution } from "@arforge-ai/core/session/execution"\nexport const layer = AppNodeBuilder.build(AppNodeBuilder.node, [[SessionExecution.node]])\n',
@@ -119,7 +123,8 @@ test("validator rejects an unresolved composition provider", async () => {
 })
 
 test("validator binds the detached topology attestation and catches stale bytes", async () => {
-  const root = await writeFixture(validFiles)
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, validFiles)
   await writeTsCompositionArtifact(root)
   const valid = await validateTsCompositionArtifact(root)
   expect(valid.valid).toBe(true)

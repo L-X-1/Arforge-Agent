@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import {
@@ -61,13 +61,12 @@ const validBaseline = {
   dispatcher_artifacts: [],
 }
 
-async function writeFixture(overrides?: {
+async function writeFixture(root: string, overrides?: {
   readonly state?: Record<string, unknown>
   readonly claim?: Record<string, unknown>
   readonly manifest?: Record<string, unknown>
   readonly baseline?: Record<string, unknown>
 }) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-governance-"))
   await mkdir(path.join(root, "docs/evidence/implementation/bootstrap"), { recursive: true })
   await mkdir(path.join(root, "docs/evidence/implementation/cards"), { recursive: true })
   await mkdir(path.join(root, "docs/evidence/implementation/claims"), { recursive: true })
@@ -150,14 +149,16 @@ test("validateClaim rejects version drift and unsafe paths", () => {
 })
 
 test("valid bootstrap fixture passes structural validation", async () => {
-  const root = await writeFixture()
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path)
   const report = await validateBootstrap(root)
   expect(report.valid).toBe(true)
   expect(report.status).toBe("REVIEW_PENDING")
 })
 
 test("closed status is not accepted as a bootstrap pre-review state", async () => {
-  const root = await writeFixture({ state: { status: "CLOSED" } })
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, { state: { status: "CLOSED" } })
   const report = await validateBootstrap(root)
   expect(report.valid).toBe(false)
   expect(report.findings.some((finding) => finding.path === statePath)).toBe(true)
@@ -213,7 +214,8 @@ test("accepted claim is valid after an independent review settlement", () => {
 })
 
 test("baseline rejects unsafe paths and unverifiable file metadata", async () => {
-  const root = await writeFixture({
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, {
     baseline: {
       entry_count: 1,
       entries: [{ path: "../outside", kind: "file", content_digest: "stale", size: -1 }],
@@ -226,7 +228,8 @@ test("baseline rejects unsafe paths and unverifiable file metadata", async () =>
 })
 
 test("state card reference rejects a stale card digest", async () => {
-  const root = await writeFixture({
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, {
     state: {
       active_card: {
         card_id: "BOOTSTRAP-PROTOCOL-001",
@@ -242,7 +245,8 @@ test("state card reference rejects a stale card digest", async () => {
 })
 
 test("compare-and-swap rejects a stale writer and commits an expected version", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-governance-cas-"))
+  await using rootTemp = await tmpdir()
+  const root = rootTemp.path
   await writeFile(path.join(root, "state.json"), JSON.stringify({ version: 1 }) + "\n")
   const current = await readFile(path.join(root, "state.json"), "utf8")
   const digest = sha256Text(current)

@@ -1,17 +1,18 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { createServer, type Server } from "node:http"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { app, BrowserWindow, WebContentsView, session } from "electron"
 import type { BrowserLayoutRequest, BrowserPageState } from "@arforge-ai/app/browser-workbench"
 import { WorkbenchBrowserController } from "../src/main/browser-embed"
+import { browserSmokeProfile } from "./browser-smoke-profile"
 import { waitForSmokeEvent } from "./browser-smoke-wait"
 
-// Native controller acceptance with an isolated fixture host, not the live app.
+// Run with `bun packages/desktop/scripts/run-browser-smoke.ts embed`.
+const profile = browserSmokeProfile()
 const output = resolve(process.env.ARFORGE_BROWSER_SMOKE_OUTPUT ?? "../../artifacts")
 mkdirSync(output, { recursive: true })
-const profile = mkdtempSync(join(output, "browser-embed-profile-"))
 app.setPath("userData", profile)
 app.disableHardwareAcceleration()
 // Closing the last fixture is an assertion, not the end of the process.
@@ -45,6 +46,12 @@ async function listen(server: Server) {
   return "http://127.0.0.1:" + address.port
 }
 
+function viewport(window: BrowserWindow) {
+  const { width, height } = window.getContentBounds()
+  const zoom = window.webContents.getZoomFactor()
+  return { width: width / zoom, height: height / zoom, zoom }
+}
+
 async function run() {
   await app.whenReady()
   const requests: { path: string; cookie: string }[] = []
@@ -69,7 +76,9 @@ async function run() {
     let sequence = 0
     const bounds = { x: 540, y: 100, width: 520, height: 600 }
     const layout = (page: BrowserPageState, rect: typeof bounds | null = bounds) => {
-      const request: BrowserLayoutRequest = { scope: page.scope, pageID: page.pageID, bounds: rect, sequence: ++sequence }
+      const request: BrowserLayoutRequest = {
+        scope: page.scope, pageID: page.pageID, bounds: rect, sequence: ++sequence, viewport: viewport(owner),
+      }
       const epoch = browser.stageLayout(request)
       if (epoch !== undefined) browser.commitLayout(request, epoch)
       return request
@@ -135,8 +144,9 @@ async function run() {
     assert(requests.filter((request) => request.path === "/other").every((request) => !request.cookie.includes("session-one")))
     assert.equal(firstView.getVisible(), false)
     assert.equal(firstView.webContents.isAudioMuted(), true)
-    const oldRequest = { scope: first.scope, pageID: first.pageID, sequence: ++sequence, bounds }
-    const oldEpoch = browser.stageLayout(oldRequest)!
+    const oldRequest = { scope: first.scope, pageID: first.pageID, sequence: ++sequence, bounds, viewport: viewport(owner) }
+    const oldEpoch = browser.stageLayout(oldRequest)
+    assert(oldEpoch !== undefined)
     layout(second)
     browser.commitLayout(oldRequest, oldEpoch)
     assert.equal(firstView.getVisible(), false)
@@ -231,7 +241,9 @@ async function run() {
     await normalOwner.loadURL("data:text/html,<title>Normal close fixture</title>")
     const normal = new WorkbenchBrowserController(normalOwner, () => undefined)
     const normalPage = normal.open("server:workspace:normal-close")
-    const normalLayout: BrowserLayoutRequest = { scope: normalPage.scope, pageID: normalPage.pageID, sequence: 1, bounds }
+    const normalLayout: BrowserLayoutRequest = {
+      scope: normalPage.scope, pageID: normalPage.pageID, sequence: 1, bounds, viewport: viewport(normalOwner),
+    }
     const normalEpoch = normal.stageLayout(normalLayout)
     assert.notEqual(normalEpoch, undefined)
     normal.commitLayout(normalLayout, normalEpoch!)

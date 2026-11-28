@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { validateTsBoot } from "./arforge-ts-boot-gate"
@@ -21,7 +21,8 @@ test("workspace user-facing boot paths converge on the TypeScript CLI", async ()
 })
 
 test("boot gate fails closed when the root CLI script points at Python", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-ts-boot-"))
+  await using rootTemp = await tmpdir()
+  const root = rootTemp.path
   await mkdir(path.join(root, "packages/arforge/src"), { recursive: true })
   await mkdir(path.join(root, "packages/desktop/src/main"), { recursive: true })
   await mkdir(path.join(root, "bin"), { recursive: true })
@@ -53,7 +54,8 @@ test("boot gate fails closed when the root CLI script points at Python", async (
 })
 
 test("boot gate rejects a duplicate arforge bin owner", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-ts-boot-bin-owner-"))
+  await using rootTemp = await tmpdir()
+  const root = rootTemp.path
   await mkdir(path.join(root, "packages/arforge/src"), { recursive: true })
   await mkdir(path.join(root, "packages/core"), { recursive: true })
   await mkdir(path.join(root, "packages/desktop/src/main"), { recursive: true })
@@ -98,7 +100,8 @@ test("boot gate rejects a duplicate arforge bin owner", async () => {
 })
 
 test("boot gate fails closed when a product process boundary launches Python", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-ts-boot-process-"))
+  await using rootTemp = await tmpdir()
+  const root = rootTemp.path
   await mkdir(path.join(root, "packages/arforge/src"), { recursive: true })
   await mkdir(path.join(root, "packages/desktop/src/main"), { recursive: true })
   await mkdir(path.join(root, "bin"), { recursive: true })

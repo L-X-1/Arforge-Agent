@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import {
@@ -13,8 +13,7 @@ import { writeTsCompositionArtifact } from "./arforge-ts-composition-ledger"
 const topologyPath = "docs/evidence/implementation/ts-session-composition.v1.json"
 const negativePath = "docs/evidence/implementation/ts-runner-negative.v1.json"
 
-const writeFixture = async (rootSource: string) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-ts-runner-negative-"))
+const writeFixture = async (root: string, rootSource: string) => {
   await mkdir(path.join(root, "docs/evidence/implementation/attestations"), { recursive: true })
   await writeFile(
     path.join(root, "docs/evidence/implementation/owner-registry.v1.json"),
@@ -41,7 +40,8 @@ const singleBinding = [
 ].join("\n")
 
 test("valid shared-topology negative artifact allows only transitional drainScoped", async () => {
-  const root = await writeFixture(singleBinding)
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, singleBinding)
   await writeTsRunnerNegativeArtifact(root)
   const artifact = await buildTsRunnerNegativeArtifact(root)
   const report = await validateTsRunnerNegativeArtifact(root)
@@ -52,7 +52,8 @@ test("valid shared-topology negative artifact allows only transitional drainScop
 })
 
 test("forbidden option selector is reported from AST, not string matching", async () => {
-  const root = await writeFixture(singleBinding.replace("export const layer", "const options = { executionMode: \"local\" }\nexport const layer"))
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, singleBinding.replace("export const layer", "const options = { executionMode: \"local\" }\nexport const layer"))
   await writeTsRunnerNegativeArtifact(root)
   const report = await validateTsRunnerNegativeArtifact(root)
   expect(report.valid).toBe(false)
@@ -64,7 +65,8 @@ test("duplicate SessionExecution providers in one builder call are rejected", as
     "[[SessionExecution.node, SessionExecutionMature.node]]",
     "[[SessionExecution.node, SessionExecutionMature.node], [SessionExecution.node, SessionExecutionMature.node]]",
   )
-  const root = await writeFixture(duplicate)
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, duplicate)
   await writeTsRunnerNegativeArtifact(root)
   const report = await validateTsRunnerNegativeArtifact(root)
   expect(report.valid).toBe(false)
@@ -72,7 +74,8 @@ test("duplicate SessionExecution providers in one builder call are rejected", as
 })
 
 test("validator rejects stale negative artifact bytes or attestation", async () => {
-  const root = await writeFixture(singleBinding)
+  await using temp = await tmpdir()
+  const root = await writeFixture(temp.path, singleBinding)
   await writeTsRunnerNegativeArtifact(root)
   const artifactPath = path.join(root, negativePath)
   await writeFile(artifactPath, (await readFile(artifactPath, "utf8")).replace('"status": "OPEN"', '"status": "CLOSED"'))

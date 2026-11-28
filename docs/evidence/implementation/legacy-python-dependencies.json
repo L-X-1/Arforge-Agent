@@ -6,7 +6,7 @@
   "owner_registry_path": "docs/evidence/implementation/owner-registry.v1.json",
   "owner_registry_digest": "e0bad19c5d32739f9214c112f3cef6c031a150a991d934a5fbd03bd0f8991a48",
   "scope_policy": "explicit roots arforge, packages, scripts, script, tests, .github and docs plus named root config files; .arforge and generated snapshots are never traversed; no process is started; directory assets use sha256 over canonical sorted relative path/digest/byte_length entries",
-  "scanned_file_count": 5443,
+  "scanned_file_count": 5451,
   "dependency_leaf_count": 6674,
   "asset_count": 6,
   "status_policy": "all dependency, launch and artifact leaves start OPEN; no deletion or cutover is inferred",
@@ -2968,8 +2968,8 @@
     },
     {
       "path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
-      "byte_length": 13212
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
+      "byte_length": 14685
     },
     {
       "path": "docs/README.md",
@@ -3077,24 +3077,34 @@
       "byte_length": 18928
     },
     {
+      "path": "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+      "source_digest": "00a9314a80cff1a7a7134dbfeb94a0eec2830ee896d5a23987ab3bd95e321d90",
+      "byte_length": 3513
+    },
+    {
+      "path": "packages/app/e2e/acceptance-profile-cleanup.ts",
+      "source_digest": "15a2a204c380973c1d7a249b9e60082ecd6e67e1793944558b66962f2e5497ab",
+      "byte_length": 2352
+    },
+    {
       "path": "packages/app/e2e/desktop-browser-security.acceptance.ts",
       "source_digest": "c0a374174281731aae3d9b6ad9d4554ee1b91636b6c4350dbb878e2e4495de5d",
       "byte_length": 5140
     },
     {
       "path": "packages/app/e2e/desktop-browser-workbench.acceptance.ts",
-      "source_digest": "28f9a1a0a0b584f8dd227d2ff7b0266f65f55e709aed12b5dd98088c0cbd11ea",
-      "byte_length": 48420
+      "source_digest": "9460b0587286ff96c244aaa05cf8fc3e9b9b58bf9810923905041dfb80329018",
+      "byte_length": 49589
     },
     {
       "path": "packages/app/e2e/desktop-crash-boundaries.acceptance.ts",
-      "source_digest": "41267841a33286f840712f33f9f894de32a4aa106510bfdbab8645a97c3b2720",
-      "byte_length": 48147
+      "source_digest": "0b9e1d828c4398a49a165b28cffd0991e7c63879ba7c20406915c221015ad113",
+      "byte_length": 47746
     },
     {
       "path": "packages/app/e2e/desktop-crash-recovery.acceptance.ts",
-      "source_digest": "2091f38d0a74a28b40646546c017ae50d2ee14a20b35b137bd4997843b7352fc",
-      "byte_length": 36946
+      "source_digest": "3790defac6eb81a1a52ee8d04da9f77943168078c75138a222055f4b02e00a5b",
+      "byte_length": 36808
     },
     {
       "path": "packages/app/e2e/desktop-evolution-visibility.acceptance.ts",
@@ -3103,8 +3113,8 @@
     },
     {
       "path": "packages/app/e2e/desktop-extension-restart.acceptance.ts",
-      "source_digest": "d877b12306725285b73c75595ee766450fbe1061015e1820c0436ed1d3c22a4e",
-      "byte_length": 27534
+      "source_digest": "f83cdc28ee46ec91d7a7e733d3cf4d9994c15fb8d7e0b17eb9e19f2e375f3ca4",
+      "byte_length": 27447
     },
     {
       "path": "packages/app/e2e/desktop-html-selection-edit.acceptance.ts",
@@ -3118,8 +3128,8 @@
     },
     {
       "path": "packages/app/e2e/desktop-runtime-insight-review.acceptance.ts",
-      "source_digest": "c192b6fa8c9daadedb244cdd3a0719546c2761f4439a6646ce593aa2efd1514e",
-      "byte_length": 39800
+      "source_digest": "d1fe21b17613c239186ab40f59d686263427c7c0af2b051d00e9314525547433",
+      "byte_length": 39841
     },
     {
       "path": "packages/app/e2e/desktop-runtime-insight-seed.ts",
@@ -4073,8 +4083,8 @@
     },
     {
       "path": "packages/app/e2e/tsconfig.json",
-      "source_digest": "6dbfe9a3bcedcc897144591733db3f7e330981cdd6fb8a8bea0a14c794bc20c8",
-      "byte_length": 898
+      "source_digest": "f7e34f703b1e8e1a867cc4093fd647fc7808c71f41bfc466e5c065c735526911",
+      "byte_length": 1021
     },
     {
       "path": "packages/app/e2e/ui-v2-startup-diagnostic.spec.ts",
@@ -18298,8 +18308,8 @@
     },
     {
       "path": "packages/desktop/electron-builder.config.test.ts",
-      "source_digest": "87e0c4de0c73bbaed17b6deba827198376e36832bdd8d9bcc8bf639592f84c5e",
-      "byte_length": 10537
+      "source_digest": "212794b7f523457efacf71b93aaa9ea1c93a4e24fc48147621b3082acafc5e35",
+      "byte_length": 10718
     },
     {
       "path": "packages/desktop/electron-builder.config.ts",
@@ -18333,8 +18343,13 @@
     },
     {
       "path": "packages/desktop/scripts/browser-embed-smoke.ts",
-      "source_digest": "7457906b07cd854bc4df7cc307ed55bd89ac8f6ce1dbdef558be8f0785a60cd9",
-      "byte_length": 15015
+      "source_digest": "df9447243ca4f3d6f5e415d226beec9575efe7c37fe412fedea4abe634b5f3dd",
+      "byte_length": 15383
+    },
+    {
+      "path": "packages/desktop/scripts/browser-smoke-profile.ts",
+      "source_digest": "028dacd8f647e3d96c08c0c8a908de30e12d532e0354396d4936362805162a3f",
+      "byte_length": 493
     },
     {
       "path": "packages/desktop/scripts/browser-smoke-wait.test.ts",
@@ -18348,13 +18363,13 @@
     },
     {
       "path": "packages/desktop/scripts/browser-workbench-smoke.ts",
-      "source_digest": "8d44c8acfb9589c18fabbb67b050f3f2172de5f9401c533cd612c197a6c966c9",
-      "byte_length": 8929
+      "source_digest": "de61dcc1a2162ad4b639cc02865c7732cf62f5ce7942dfb76f72b0296c8e930e",
+      "byte_length": 8857
     },
     {
       "path": "packages/desktop/scripts/build-usage-win.ps1",
-      "source_digest": "1ff4714ab49d64a7d888b9845494ed784252b1b65d612fcbee45319b19c675f7",
-      "byte_length": 6684
+      "source_digest": "0ff8eef9ef5999cde3e438c967e1e346a0138e7ae7c6cde21e37f87d95964be6",
+      "byte_length": 9260
     },
     {
       "path": "packages/desktop/scripts/copy-bundles.ts",
@@ -18392,6 +18407,16 @@
       "byte_length": 309
     },
     {
+      "path": "packages/desktop/scripts/prune-usage-versions-win.ps1",
+      "source_digest": "990fce1f7ff863fd8051d81193fd378559da106949a85b1a00f9f189d8400273",
+      "byte_length": 5215
+    },
+    {
+      "path": "packages/desktop/scripts/run-browser-smoke.ts",
+      "source_digest": "efd303fa55e2597dbf2024925b0796c754a1a0c2c0be1a1e43cbaad509b18aac",
+      "byte_length": 1828
+    },
+    {
       "path": "packages/desktop/scripts/usage-provenance.test.ts",
       "source_digest": "2b76a615af45532844079dd19e59d74c6b327bd9f62e64b07a1cdc83003f36c9",
       "byte_length": 13946
@@ -18400,6 +18425,16 @@
       "path": "packages/desktop/scripts/usage-provenance.ts",
       "source_digest": "86f0039a84b206b97f1ec3ba51390208c37201e3bbbc9cf3896f2ce4703ddb7e",
       "byte_length": 11510
+    },
+    {
+      "path": "packages/desktop/scripts/usage-storage-win.ps1",
+      "source_digest": "0fa4ce9838bdbdc7039b365d64f0e24fcd4c8f6a8712a9d85cf6274f765f1398",
+      "byte_length": 2881
+    },
+    {
+      "path": "packages/desktop/scripts/usage-storage-win.test.ps1",
+      "source_digest": "6c5b7f80d58b6bb37f2cb5154b73428cee0c98f0031aa8cd54e333f729ed80c7",
+      "byte_length": 12052
     },
     {
       "path": "packages/desktop/scripts/utils.ts",
@@ -25223,8 +25258,8 @@
     },
     {
       "path": "script/arforge-capability-links.test.ts",
-      "source_digest": "d73f6de6d137693e81234b17972d0b3aede912583e6145eded26600c0a906020",
-      "byte_length": 7137
+      "source_digest": "62276375902dc7ff6e48096fdf5c338992b67bcda3983ddf9e647a1bd57757b6",
+      "byte_length": 7542
     },
     {
       "path": "script/arforge-capability-links.ts",
@@ -25243,8 +25278,8 @@
     },
     {
       "path": "script/arforge-governance.test.ts",
-      "source_digest": "aa47a406dedaa9623ad1be9af2925b801c4fbbd7d4a3268dfd0bc3f71021802f",
-      "byte_length": 9600
+      "source_digest": "1e0ff57b8ae07327eac834242f9cdbc84757df2e7a0f9ff44ccccf9366b3f50a",
+      "byte_length": 9741
     },
     {
       "path": "script/arforge-governance.ts",
@@ -25263,8 +25298,8 @@
     },
     {
       "path": "script/arforge-owner-registry.test.ts",
-      "source_digest": "4a53ca4fe7acd91328beda40dc99f5784770187cd63493a2084fa36cb757eb0b",
-      "byte_length": 5178
+      "source_digest": "c259a2343eddb10551f49560452e264ef1a1ba7e8c3532bdcad3dd70a816df01",
+      "byte_length": 5416
     },
     {
       "path": "script/arforge-owner-registry.ts",
@@ -25273,8 +25308,8 @@
     },
     {
       "path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "byte_length": 7122
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "byte_length": 7345
     },
     {
       "path": "script/arforge-python-consumer-audit.ts",
@@ -25283,8 +25318,8 @@
     },
     {
       "path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "byte_length": 4993
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "byte_length": 5173
     },
     {
       "path": "script/arforge-python-dependencies-ledger.ts",
@@ -25293,8 +25328,8 @@
     },
     {
       "path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "byte_length": 4715
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "byte_length": 4901
     },
     {
       "path": "script/arforge-python-ledger.ts",
@@ -25303,8 +25338,8 @@
     },
     {
       "path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "byte_length": 3343
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "byte_length": 3433
     },
     {
       "path": "script/arforge-python-tests-ledger.ts",
@@ -25333,8 +25368,8 @@
     },
     {
       "path": "script/arforge-tool-pipeline-topology.test.ts",
-      "source_digest": "35dfb988b5ed757db7783abf4e6afcd2c227d72307b8efa61d03cc2bcb046ba0",
-      "byte_length": 4771
+      "source_digest": "75cd90a8dbfe3da3256ce01511f7f88dd6998ef32175fb9d8fa27e7535be76b2",
+      "byte_length": 5018
     },
     {
       "path": "script/arforge-tool-pipeline-topology.ts",
@@ -25343,8 +25378,8 @@
     },
     {
       "path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "byte_length": 5816
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "byte_length": 5814
     },
     {
       "path": "script/arforge-ts-boot-gate.ts",
@@ -25353,8 +25388,8 @@
     },
     {
       "path": "script/arforge-ts-composition-ledger.test.ts",
-      "source_digest": "5f778bb74e835af4b3f3300fb5402063821f33d28024152ee3a24a675530c9a7",
-      "byte_length": 6709
+      "source_digest": "55147a4c1cbf7bde2ff498ec21c3f2ca13aafa2bef2b3dfe7f3420cfd1f19c2b",
+      "byte_length": 6953
     },
     {
       "path": "script/arforge-ts-composition-ledger.ts",
@@ -25363,8 +25398,8 @@
     },
     {
       "path": "script/arforge-ts-runner-negative.test.ts",
-      "source_digest": "cd5134cc660fe29c6eec3a10c7b229a65b392e90e3ec1725dba8243aedee4a0c",
-      "byte_length": 4194
+      "source_digest": "3604f3d18330b7813766e1d49d0e0525b019815d9b0a30ce7dd060f54ff96aac",
+      "byte_length": 4340
     },
     {
       "path": "script/arforge-ts-runner-negative.ts",
@@ -25703,8 +25738,13 @@
     },
     {
       "path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "byte_length": 3481
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "byte_length": 5449
+    },
+    {
+      "path": "scripts/run_final_acceptance_suite.test.ps1",
+      "source_digest": "0fcc23b7e407fa0a9ec42ca75e9d1be0f06cbd30e7db7be50cb50c4968953231",
+      "byte_length": 4764
     },
     {
       "path": "scripts/run_provider_fault_probe.py",
@@ -86441,7 +86481,7 @@
     {
       "leaf_id": "PY007:docs/PROJECT_GUIDE.md:47:dependency:pytest:c86dd1a73b7df367e4fc630c5e1e26ba240f8930aa1c36ee5d98bf7e9f9ad052",
       "file_path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
       "line": 47,
       "line_digest": "c86dd1a73b7df367e4fc630c5e1e26ba240f8930aa1c36ee5d98bf7e9f9ad052",
       "reference_kind": "dependency",
@@ -86462,7 +86502,7 @@
           "State"
         ]
       },
-      "source_byte_length": 13212,
+      "source_byte_length": 14685,
       "evidence_refs": [
         "docs/PROJECT_GUIDE.md",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -86472,7 +86512,7 @@
     {
       "leaf_id": "PY007:docs/PROJECT_GUIDE.md:47:import:.py:c86dd1a73b7df367e4fc630c5e1e26ba240f8930aa1c36ee5d98bf7e9f9ad052",
       "file_path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
       "line": 47,
       "line_digest": "c86dd1a73b7df367e4fc630c5e1e26ba240f8930aa1c36ee5d98bf7e9f9ad052",
       "reference_kind": "import",
@@ -86493,7 +86533,7 @@
           "State"
         ]
       },
-      "source_byte_length": 13212,
+      "source_byte_length": 14685,
       "evidence_refs": [
         "docs/PROJECT_GUIDE.md",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -86503,7 +86543,7 @@
     {
       "leaf_id": "PY007:docs/PROJECT_GUIDE.md:47:script:python:c86dd1a73b7df367e4fc630c5e1e26ba240f8930aa1c36ee5d98bf7e9f9ad052",
       "file_path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
       "line": 47,
       "line_digest": "c86dd1a73b7df367e4fc630c5e1e26ba240f8930aa1c36ee5d98bf7e9f9ad052",
       "reference_kind": "script",
@@ -86524,7 +86564,7 @@
           "State"
         ]
       },
-      "source_byte_length": 13212,
+      "source_byte_length": 14685,
       "evidence_refs": [
         "docs/PROJECT_GUIDE.md",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -86534,7 +86574,7 @@
     {
       "leaf_id": "PY007:docs/PROJECT_GUIDE.md:51:dependency:pyproject:6236994471b38c8858a9d78b92243d7242105a8acb661f56b4b7528378713d95",
       "file_path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
       "line": 51,
       "line_digest": "6236994471b38c8858a9d78b92243d7242105a8acb661f56b4b7528378713d95",
       "reference_kind": "dependency",
@@ -86555,7 +86595,7 @@
           "State"
         ]
       },
-      "source_byte_length": 13212,
+      "source_byte_length": 14685,
       "evidence_refs": [
         "docs/PROJECT_GUIDE.md",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -86565,7 +86605,7 @@
     {
       "leaf_id": "PY007:docs/PROJECT_GUIDE.md:51:launch:arforge.cmd:6236994471b38c8858a9d78b92243d7242105a8acb661f56b4b7528378713d95",
       "file_path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
       "line": 51,
       "line_digest": "6236994471b38c8858a9d78b92243d7242105a8acb661f56b4b7528378713d95",
       "reference_kind": "launch",
@@ -86586,7 +86626,7 @@
           "State"
         ]
       },
-      "source_byte_length": 13212,
+      "source_byte_length": 14685,
       "evidence_refs": [
         "docs/PROJECT_GUIDE.md",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -86596,7 +86636,7 @@
     {
       "leaf_id": "PY007:docs/PROJECT_GUIDE.md:51:script:python:6236994471b38c8858a9d78b92243d7242105a8acb661f56b4b7528378713d95",
       "file_path": "docs/PROJECT_GUIDE.md",
-      "source_digest": "a9cfc86bc6faa94f4e73184549baf6f623bbca646e44901f5290c08cf2ceb591",
+      "source_digest": "5a397df82c968b21163f122130fe58077ab06568b78eb4259cfe7a5076ef67ba",
       "line": 51,
       "line_digest": "6236994471b38c8858a9d78b92243d7242105a8acb661f56b4b7528378713d95",
       "reference_kind": "script",
@@ -86617,7 +86657,7 @@
           "State"
         ]
       },
-      "source_byte_length": 13212,
+      "source_byte_length": 14685,
       "evidence_refs": [
         "docs/PROJECT_GUIDE.md",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -89601,6 +89641,99 @@
       "work_package": "PY-007"
     },
     {
+      "leaf_id": "PY007:packages/app/e2e/acceptance-profile-cleanup.test.ts:65:spawn:spawn(:3b9cfad33c45df0e21102ee3caa53723b4401d6f69f44f2979e098194194a0c4",
+      "file_path": "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+      "source_digest": "00a9314a80cff1a7a7134dbfeb94a0eec2830ee896d5a23987ab3bd95e321d90",
+      "line": 65,
+      "line_digest": "3b9cfad33c45df0e21102ee3caa53723b4401d6f69f44f2979e098194194a0c4",
+      "reference_kind": "spawn",
+      "marker": "spawn(",
+      "owner": {
+        "domain": "invariant",
+        "service_path": "packages/core/src/state.ts",
+        "service_symbols": [
+          "State"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "invariant",
+        "service_path": "packages/core/src/state.ts",
+        "service_symbols": [
+          "State"
+        ]
+      },
+      "source_byte_length": 3513,
+      "evidence_refs": [
+        "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:packages/app/e2e/acceptance-profile-cleanup.test.ts:71:spawn:spawn(:0d7a4f344751e1c6e769e1befb22de176a5b4d757041ce134cda1012ce5ea6ad",
+      "file_path": "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+      "source_digest": "00a9314a80cff1a7a7134dbfeb94a0eec2830ee896d5a23987ab3bd95e321d90",
+      "line": 71,
+      "line_digest": "0d7a4f344751e1c6e769e1befb22de176a5b4d757041ce134cda1012ce5ea6ad",
+      "reference_kind": "spawn",
+      "marker": "spawn(",
+      "owner": {
+        "domain": "invariant",
+        "service_path": "packages/core/src/state.ts",
+        "service_symbols": [
+          "State"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "invariant",
+        "service_path": "packages/core/src/state.ts",
+        "service_symbols": [
+          "State"
+        ]
+      },
+      "source_byte_length": 3513,
+      "evidence_refs": [
+        "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:packages/app/e2e/acceptance-profile-cleanup.test.ts:78:spawn:spawn(:b06eea86510064822f46af33405b4af15445f038141d36bd7b9b30af57767872",
+      "file_path": "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+      "source_digest": "00a9314a80cff1a7a7134dbfeb94a0eec2830ee896d5a23987ab3bd95e321d90",
+      "line": 78,
+      "line_digest": "b06eea86510064822f46af33405b4af15445f038141d36bd7b9b30af57767872",
+      "reference_kind": "spawn",
+      "marker": "spawn(",
+      "owner": {
+        "domain": "invariant",
+        "service_path": "packages/core/src/state.ts",
+        "service_symbols": [
+          "State"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "invariant",
+        "service_path": "packages/core/src/state.ts",
+        "service_symbols": [
+          "State"
+        ]
+      },
+      "source_byte_length": 3513,
+      "evidence_refs": [
+        "packages/app/e2e/acceptance-profile-cleanup.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
       "leaf_id": "PY007:packages/app/e2e/desktop-browser-security.acceptance.ts:29:spawn:spawn(:51bd0d7eab55b50e7bf037eaa749e32e0da5ae234181d0f395cf34dda25e37d2",
       "file_path": "packages/app/e2e/desktop-browser-security.acceptance.ts",
       "source_digest": "c0a374174281731aae3d9b6ad9d4554ee1b91636b6c4350dbb878e2e4495de5d",
@@ -89632,10 +89765,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-browser-workbench.acceptance.ts:227:launch:launch(:c29549b4e23500848e5919d339d52a4b718b44cb8006258de4e377cd0ba85189",
+      "leaf_id": "PY007:packages/app/e2e/desktop-browser-workbench.acceptance.ts:233:launch:launch(:c29549b4e23500848e5919d339d52a4b718b44cb8006258de4e377cd0ba85189",
       "file_path": "packages/app/e2e/desktop-browser-workbench.acceptance.ts",
-      "source_digest": "28f9a1a0a0b584f8dd227d2ff7b0266f65f55e709aed12b5dd98088c0cbd11ea",
-      "line": 227,
+      "source_digest": "9460b0587286ff96c244aaa05cf8fc3e9b9b58bf9810923905041dfb80329018",
+      "line": 233,
       "line_digest": "c29549b4e23500848e5919d339d52a4b718b44cb8006258de4e377cd0ba85189",
       "reference_kind": "launch",
       "marker": "launch(",
@@ -89655,7 +89788,7 @@
           "Tools.Service"
         ]
       },
-      "source_byte_length": 48420,
+      "source_byte_length": 49589,
       "evidence_refs": [
         "packages/app/e2e/desktop-browser-workbench.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -89663,10 +89796,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-crash-boundaries.acceptance.ts:123:spawn:spawn(:721e62252da6a023a22b6bc877ce646c27d49a8e587e3857cbd6ab5e55ebcfa2",
+      "leaf_id": "PY007:packages/app/e2e/desktop-crash-boundaries.acceptance.ts:124:spawn:spawn(:721e62252da6a023a22b6bc877ce646c27d49a8e587e3857cbd6ab5e55ebcfa2",
       "file_path": "packages/app/e2e/desktop-crash-boundaries.acceptance.ts",
-      "source_digest": "41267841a33286f840712f33f9f894de32a4aa106510bfdbab8645a97c3b2720",
-      "line": 123,
+      "source_digest": "0b9e1d828c4398a49a165b28cffd0991e7c63879ba7c20406915c221015ad113",
+      "line": 124,
       "line_digest": "721e62252da6a023a22b6bc877ce646c27d49a8e587e3857cbd6ab5e55ebcfa2",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -89686,7 +89819,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 48147,
+      "source_byte_length": 47746,
       "evidence_refs": [
         "packages/app/e2e/desktop-crash-boundaries.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -89694,10 +89827,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-crash-boundaries.acceptance.ts:564:spawn:spawn(:4b0e3c8bb3bd074c8277f4c8191a8b72016cd56087bd55cf59eb174cd960d6b0",
+      "leaf_id": "PY007:packages/app/e2e/desktop-crash-boundaries.acceptance.ts:550:spawn:spawn(:4b0e3c8bb3bd074c8277f4c8191a8b72016cd56087bd55cf59eb174cd960d6b0",
       "file_path": "packages/app/e2e/desktop-crash-boundaries.acceptance.ts",
-      "source_digest": "41267841a33286f840712f33f9f894de32a4aa106510bfdbab8645a97c3b2720",
-      "line": 564,
+      "source_digest": "0b9e1d828c4398a49a165b28cffd0991e7c63879ba7c20406915c221015ad113",
+      "line": 550,
       "line_digest": "4b0e3c8bb3bd074c8277f4c8191a8b72016cd56087bd55cf59eb174cd960d6b0",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -89717,7 +89850,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 48147,
+      "source_byte_length": 47746,
       "evidence_refs": [
         "packages/app/e2e/desktop-crash-boundaries.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -89725,10 +89858,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-crash-recovery.acceptance.ts:109:spawn:spawn(:721e62252da6a023a22b6bc877ce646c27d49a8e587e3857cbd6ab5e55ebcfa2",
+      "leaf_id": "PY007:packages/app/e2e/desktop-crash-recovery.acceptance.ts:110:spawn:spawn(:721e62252da6a023a22b6bc877ce646c27d49a8e587e3857cbd6ab5e55ebcfa2",
       "file_path": "packages/app/e2e/desktop-crash-recovery.acceptance.ts",
-      "source_digest": "2091f38d0a74a28b40646546c017ae50d2ee14a20b35b137bd4997843b7352fc",
-      "line": 109,
+      "source_digest": "3790defac6eb81a1a52ee8d04da9f77943168078c75138a222055f4b02e00a5b",
+      "line": 110,
       "line_digest": "721e62252da6a023a22b6bc877ce646c27d49a8e587e3857cbd6ab5e55ebcfa2",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -89748,7 +89881,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 36946,
+      "source_byte_length": 36808,
       "evidence_refs": [
         "packages/app/e2e/desktop-crash-recovery.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -89911,10 +90044,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-extension-restart.acceptance.ts:111:spawn:spawn(:019ee8bc20523f44592a7231338b46f829be7f541d246122f4b149ee983a698f",
+      "leaf_id": "PY007:packages/app/e2e/desktop-extension-restart.acceptance.ts:112:spawn:spawn(:019ee8bc20523f44592a7231338b46f829be7f541d246122f4b149ee983a698f",
       "file_path": "packages/app/e2e/desktop-extension-restart.acceptance.ts",
-      "source_digest": "d877b12306725285b73c75595ee766450fbe1061015e1820c0436ed1d3c22a4e",
-      "line": 111,
+      "source_digest": "f83cdc28ee46ec91d7a7e733d3cf4d9994c15fb8d7e0b17eb9e19f2e375f3ca4",
+      "line": 112,
       "line_digest": "019ee8bc20523f44592a7231338b46f829be7f541d246122f4b149ee983a698f",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -89934,7 +90067,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 27534,
+      "source_byte_length": 27447,
       "evidence_refs": [
         "packages/app/e2e/desktop-extension-restart.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -89942,10 +90075,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-extension-restart.acceptance.ts:95:spawn:spawn(:96cda9fc153a0fc750ebf1e90735c7f9ae49d2f67e72dc01df3e08e4935bb1bc",
+      "leaf_id": "PY007:packages/app/e2e/desktop-extension-restart.acceptance.ts:96:spawn:spawn(:96cda9fc153a0fc750ebf1e90735c7f9ae49d2f67e72dc01df3e08e4935bb1bc",
       "file_path": "packages/app/e2e/desktop-extension-restart.acceptance.ts",
-      "source_digest": "d877b12306725285b73c75595ee766450fbe1061015e1820c0436ed1d3c22a4e",
-      "line": 95,
+      "source_digest": "f83cdc28ee46ec91d7a7e733d3cf4d9994c15fb8d7e0b17eb9e19f2e375f3ca4",
+      "line": 96,
       "line_digest": "96cda9fc153a0fc750ebf1e90735c7f9ae49d2f67e72dc01df3e08e4935bb1bc",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -89965,7 +90098,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 27534,
+      "source_byte_length": 27447,
       "evidence_refs": [
         "packages/app/e2e/desktop-extension-restart.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -90035,11 +90168,11 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/app/e2e/desktop-runtime-insight-review.acceptance.ts:252:spawn:spawn(:80d4a0fd837d7e676c7b6f0b0decfc8e3918f322428cd0a2923f9a20f7525a39",
+      "leaf_id": "PY007:packages/app/e2e/desktop-runtime-insight-review.acceptance.ts:250:spawn:spawn(:fdfb344cd1e71f4bcbf1d712bc7169a771db1f3eb211035820084fbf7ad0d52b",
       "file_path": "packages/app/e2e/desktop-runtime-insight-review.acceptance.ts",
-      "source_digest": "c192b6fa8c9daadedb244cdd3a0719546c2761f4439a6646ce593aa2efd1514e",
-      "line": 252,
-      "line_digest": "80d4a0fd837d7e676c7b6f0b0decfc8e3918f322428cd0a2923f9a20f7525a39",
+      "source_digest": "d1fe21b17613c239186ab40f59d686263427c7c0af2b051d00e9314525547433",
+      "line": 250,
+      "line_digest": "fdfb344cd1e71f4bcbf1d712bc7169a771db1f3eb211035820084fbf7ad0d52b",
       "reference_kind": "spawn",
       "marker": "spawn(",
       "owner": {
@@ -90058,7 +90191,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 39800,
+      "source_byte_length": 39841,
       "evidence_refs": [
         "packages/app/e2e/desktop-runtime-insight-review.acceptance.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -132815,10 +132948,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:78:script:python:438c24e578b8471d4b723e83c7a42945b5b6afac9dccf704b4b4a4e36771f68e",
+      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:79:script:python:438c24e578b8471d4b723e83c7a42945b5b6afac9dccf704b4b4a4e36771f68e",
       "file_path": "packages/desktop/electron-builder.config.test.ts",
-      "source_digest": "87e0c4de0c73bbaed17b6deba827198376e36832bdd8d9bcc8bf639592f84c5e",
-      "line": 78,
+      "source_digest": "212794b7f523457efacf71b93aaa9ea1c93a4e24fc48147621b3082acafc5e35",
+      "line": 79,
       "line_digest": "438c24e578b8471d4b723e83c7a42945b5b6afac9dccf704b4b4a4e36771f68e",
       "reference_kind": "script",
       "marker": "python",
@@ -132838,7 +132971,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 10537,
+      "source_byte_length": 10718,
       "evidence_refs": [
         "packages/desktop/electron-builder.config.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -132846,10 +132979,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:79:script:agent-python:5f9fdabb0d1d81938147132d3f1a9ec2d95cba2dc6d6b8dc3a8f4e3035f265b7",
+      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:80:script:agent-python:5f9fdabb0d1d81938147132d3f1a9ec2d95cba2dc6d6b8dc3a8f4e3035f265b7",
       "file_path": "packages/desktop/electron-builder.config.test.ts",
-      "source_digest": "87e0c4de0c73bbaed17b6deba827198376e36832bdd8d9bcc8bf639592f84c5e",
-      "line": 79,
+      "source_digest": "212794b7f523457efacf71b93aaa9ea1c93a4e24fc48147621b3082acafc5e35",
+      "line": 80,
       "line_digest": "5f9fdabb0d1d81938147132d3f1a9ec2d95cba2dc6d6b8dc3a8f4e3035f265b7",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -132869,7 +133002,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 10537,
+      "source_byte_length": 10718,
       "evidence_refs": [
         "packages/desktop/electron-builder.config.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -132877,10 +133010,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:82:script:agent-python:087341bf4f0f266660526728cac8ab3810b325dd43231fc670bd20beaf766c91",
+      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:83:script:agent-python:087341bf4f0f266660526728cac8ab3810b325dd43231fc670bd20beaf766c91",
       "file_path": "packages/desktop/electron-builder.config.test.ts",
-      "source_digest": "87e0c4de0c73bbaed17b6deba827198376e36832bdd8d9bcc8bf639592f84c5e",
-      "line": 82,
+      "source_digest": "212794b7f523457efacf71b93aaa9ea1c93a4e24fc48147621b3082acafc5e35",
+      "line": 83,
       "line_digest": "087341bf4f0f266660526728cac8ab3810b325dd43231fc670bd20beaf766c91",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -132900,7 +133033,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 10537,
+      "source_byte_length": 10718,
       "evidence_refs": [
         "packages/desktop/electron-builder.config.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -132908,10 +133041,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:83:script:agent-python:ba50310e0dc8b0bcef9528af2c4051101c1e7fb08e1b6be5864b5de5834da4aa",
+      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:84:script:agent-python:ba50310e0dc8b0bcef9528af2c4051101c1e7fb08e1b6be5864b5de5834da4aa",
       "file_path": "packages/desktop/electron-builder.config.test.ts",
-      "source_digest": "87e0c4de0c73bbaed17b6deba827198376e36832bdd8d9bcc8bf639592f84c5e",
-      "line": 83,
+      "source_digest": "212794b7f523457efacf71b93aaa9ea1c93a4e24fc48147621b3082acafc5e35",
+      "line": 84,
       "line_digest": "ba50310e0dc8b0bcef9528af2c4051101c1e7fb08e1b6be5864b5de5834da4aa",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -132931,7 +133064,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 10537,
+      "source_byte_length": 10718,
       "evidence_refs": [
         "packages/desktop/electron-builder.config.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -132939,10 +133072,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:84:script:agent-python:8a03bbead156e173286a0194a77281617941b28eec5ef23019313633be67227c",
+      "leaf_id": "PY007:packages/desktop/electron-builder.config.test.ts:85:script:agent-python:8a03bbead156e173286a0194a77281617941b28eec5ef23019313633be67227c",
       "file_path": "packages/desktop/electron-builder.config.test.ts",
-      "source_digest": "87e0c4de0c73bbaed17b6deba827198376e36832bdd8d9bcc8bf639592f84c5e",
-      "line": 84,
+      "source_digest": "212794b7f523457efacf71b93aaa9ea1c93a4e24fc48147621b3082acafc5e35",
+      "line": 85,
       "line_digest": "8a03bbead156e173286a0194a77281617941b28eec5ef23019313633be67227c",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -132962,7 +133095,7 @@
           "ActionGateway.Service"
         ]
       },
-      "source_byte_length": 10537,
+      "source_byte_length": 10718,
       "evidence_refs": [
         "packages/desktop/electron-builder.config.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -133089,6 +133222,37 @@
       "source_byte_length": 1192,
       "evidence_refs": [
         "packages/desktop/scripts/dev.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:packages/desktop/scripts/run-browser-smoke.ts:39:spawn:spawn(:f4ce5c2d4551b59585799a53b87538913d86928c30cfc95c6257df8d20251362",
+      "file_path": "packages/desktop/scripts/run-browser-smoke.ts",
+      "source_digest": "efd303fa55e2597dbf2024925b0796c754a1a0c2c0be1a1e43cbaad509b18aac",
+      "line": 39,
+      "line_digest": "f4ce5c2d4551b59585799a53b87538913d86928c30cfc95c6257df8d20251362",
+      "reference_kind": "spawn",
+      "marker": "spawn(",
+      "owner": {
+        "domain": "tool",
+        "service_path": "packages/core/src/tool/tools.ts",
+        "service_symbols": [
+          "Tools.Service"
+        ]
+      },
+      "disposition": "REPLACE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "tool",
+        "service_path": "packages/core/src/tool/tools.ts",
+        "service_symbols": [
+          "Tools.Service"
+        ]
+      },
+      "source_byte_length": 1828,
+      "evidence_refs": [
+        "packages/desktop/scripts/run-browser-smoke.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
       ],
       "work_package": "PY-007"
@@ -139635,10 +139799,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-capability-links.test.ts:11:import:.py:d95ebd963b4ed4c008f8aab752885aa957a4f1f150912f50f614cd1feccf2890",
+      "leaf_id": "PY007:script/arforge-capability-links.test.ts:10:import:.py:d95ebd963b4ed4c008f8aab752885aa957a4f1f150912f50f614cd1feccf2890",
       "file_path": "script/arforge-capability-links.test.ts",
-      "source_digest": "d73f6de6d137693e81234b17972d0b3aede912583e6145eded26600c0a906020",
-      "line": 11,
+      "source_digest": "62276375902dc7ff6e48096fdf5c338992b67bcda3983ddf9e647a1bd57757b6",
+      "line": 10,
       "line_digest": "d95ebd963b4ed4c008f8aab752885aa957a4f1f150912f50f614cd1feccf2890",
       "reference_kind": "import",
       "marker": ".py",
@@ -139658,7 +139822,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7137,
+      "source_byte_length": 7542,
       "evidence_refs": [
         "script/arforge-capability-links.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -139666,10 +139830,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-capability-links.test.ts:19:import:.py:b11b300417d7874c4c6da5ed86d225af97e04b36560c4fb16591cd00821af1c0",
+      "leaf_id": "PY007:script/arforge-capability-links.test.ts:18:import:.py:b11b300417d7874c4c6da5ed86d225af97e04b36560c4fb16591cd00821af1c0",
       "file_path": "script/arforge-capability-links.test.ts",
-      "source_digest": "d73f6de6d137693e81234b17972d0b3aede912583e6145eded26600c0a906020",
-      "line": 19,
+      "source_digest": "62276375902dc7ff6e48096fdf5c338992b67bcda3983ddf9e647a1bd57757b6",
+      "line": 18,
       "line_digest": "b11b300417d7874c4c6da5ed86d225af97e04b36560c4fb16591cd00821af1c0",
       "reference_kind": "import",
       "marker": ".py",
@@ -139689,7 +139853,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7137,
+      "source_byte_length": 7542,
       "evidence_refs": [
         "script/arforge-capability-links.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -140565,10 +140729,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:110:script:python:c9205c9c598eb83d58aeacb063cbdfa7ee561bc770f3e710596f79e373f8b43c",
+      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:114:script:python:c9205c9c598eb83d58aeacb063cbdfa7ee561bc770f3e710596f79e373f8b43c",
       "file_path": "script/arforge-owner-registry.test.ts",
-      "source_digest": "4a53ca4fe7acd91328beda40dc99f5784770187cd63493a2084fa36cb757eb0b",
-      "line": 110,
+      "source_digest": "c259a2343eddb10551f49560452e264ef1a1ba7e8c3532bdcad3dd70a816df01",
+      "line": 114,
       "line_digest": "c9205c9c598eb83d58aeacb063cbdfa7ee561bc770f3e710596f79e373f8b43c",
       "reference_kind": "script",
       "marker": "python",
@@ -140588,7 +140752,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5178,
+      "source_byte_length": 5416,
       "evidence_refs": [
         "script/arforge-owner-registry.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -140596,10 +140760,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:112:script:python:6477c327725ebe2d25d77d52301238d0c6f910b3ffcd9f7be3e4b6779464c6e3",
+      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:117:script:python:6477c327725ebe2d25d77d52301238d0c6f910b3ffcd9f7be3e4b6779464c6e3",
       "file_path": "script/arforge-owner-registry.test.ts",
-      "source_digest": "4a53ca4fe7acd91328beda40dc99f5784770187cd63493a2084fa36cb757eb0b",
-      "line": 112,
+      "source_digest": "c259a2343eddb10551f49560452e264ef1a1ba7e8c3532bdcad3dd70a816df01",
+      "line": 117,
       "line_digest": "6477c327725ebe2d25d77d52301238d0c6f910b3ffcd9f7be3e4b6779464c6e3",
       "reference_kind": "script",
       "marker": "python",
@@ -140619,7 +140783,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5178,
+      "source_byte_length": 5416,
       "evidence_refs": [
         "script/arforge-owner-registry.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -140629,7 +140793,7 @@
     {
       "leaf_id": "PY007:script/arforge-owner-registry.test.ts:31:script:python:23ddec7348f52dd43a3bae2c14b0dce78fecc811affc31f4261053b9b4707a8e",
       "file_path": "script/arforge-owner-registry.test.ts",
-      "source_digest": "4a53ca4fe7acd91328beda40dc99f5784770187cd63493a2084fa36cb757eb0b",
+      "source_digest": "c259a2343eddb10551f49560452e264ef1a1ba7e8c3532bdcad3dd70a816df01",
       "line": 31,
       "line_digest": "23ddec7348f52dd43a3bae2c14b0dce78fecc811affc31f4261053b9b4707a8e",
       "reference_kind": "script",
@@ -140650,7 +140814,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5178,
+      "source_byte_length": 5416,
       "evidence_refs": [
         "script/arforge-owner-registry.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -140658,10 +140822,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:81:script:python:c0d4cb78205f296a1a0bdbde23eef8c2a5a19b339c1f176e6b2e33f93f52e3ef",
+      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:82:script:python:c0d4cb78205f296a1a0bdbde23eef8c2a5a19b339c1f176e6b2e33f93f52e3ef",
       "file_path": "script/arforge-owner-registry.test.ts",
-      "source_digest": "4a53ca4fe7acd91328beda40dc99f5784770187cd63493a2084fa36cb757eb0b",
-      "line": 81,
+      "source_digest": "c259a2343eddb10551f49560452e264ef1a1ba7e8c3532bdcad3dd70a816df01",
+      "line": 82,
       "line_digest": "c0d4cb78205f296a1a0bdbde23eef8c2a5a19b339c1f176e6b2e33f93f52e3ef",
       "reference_kind": "script",
       "marker": "python",
@@ -140681,7 +140845,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5178,
+      "source_byte_length": 5416,
       "evidence_refs": [
         "script/arforge-owner-registry.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -140689,10 +140853,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:84:import:.py:917abf5b41a5f6567d2c15d40e9f72efd4bcef0b96084b3621e9d774dc62983f",
+      "leaf_id": "PY007:script/arforge-owner-registry.test.ts:86:import:.py:917abf5b41a5f6567d2c15d40e9f72efd4bcef0b96084b3621e9d774dc62983f",
       "file_path": "script/arforge-owner-registry.test.ts",
-      "source_digest": "4a53ca4fe7acd91328beda40dc99f5784770187cd63493a2084fa36cb757eb0b",
-      "line": 84,
+      "source_digest": "c259a2343eddb10551f49560452e264ef1a1ba7e8c3532bdcad3dd70a816df01",
+      "line": 86,
       "line_digest": "917abf5b41a5f6567d2c15d40e9f72efd4bcef0b96084b3621e9d774dc62983f",
       "reference_kind": "import",
       "marker": ".py",
@@ -140712,7 +140876,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5178,
+      "source_byte_length": 5416,
       "evidence_refs": [
         "script/arforge-owner-registry.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141373,7 +141537,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:10:script:python:e59613474d7249b34d61bbcb0a7f232d8d47c368e3cd7a551b40bfe9ab60d6f7",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 10,
       "line_digest": "e59613474d7249b34d61bbcb0a7f232d8d47c368e3cd7a551b40bfe9ab60d6f7",
       "reference_kind": "script",
@@ -141394,7 +141558,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141402,10 +141566,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:103:import:.py:0f4fbfca98ef80dd99faf5da0667867c1d1b9709827f4f4d0076d6350c286d0d",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:105:import:.py:0f4fbfca98ef80dd99faf5da0667867c1d1b9709827f4f4d0076d6350c286d0d",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 103,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 105,
       "line_digest": "0f4fbfca98ef80dd99faf5da0667867c1d1b9709827f4f4d0076d6350c286d0d",
       "reference_kind": "import",
       "marker": ".py",
@@ -141425,7 +141589,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141433,10 +141597,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:112:script:python:4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:115:script:python:4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 112,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 115,
       "line_digest": "4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
       "reference_kind": "script",
       "marker": "python",
@@ -141456,7 +141620,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141464,10 +141628,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:113:import:.py:4d852d79bca2e8646fb4879a1828c3aeab636889ae1ff4a43af0da4e51b85b09",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:116:import:.py:4d852d79bca2e8646fb4879a1828c3aeab636889ae1ff4a43af0da4e51b85b09",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 113,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 116,
       "line_digest": "4d852d79bca2e8646fb4879a1828c3aeab636889ae1ff4a43af0da4e51b85b09",
       "reference_kind": "import",
       "marker": ".py",
@@ -141487,7 +141651,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141495,10 +141659,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:114:script:python:e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:117:script:python:e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 114,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 117,
       "line_digest": "e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
       "reference_kind": "script",
       "marker": "python",
@@ -141518,38 +141682,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
-      "evidence_refs": [
-        "script/arforge-python-consumer-audit.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:118:script:python:836544d85846aeecac57d71816ea3576318784655c7fd3dee68e9489f4bdad1d",
-      "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 118,
-      "line_digest": "836544d85846aeecac57d71816ea3576318784655c7fd3dee68e9489f4bdad1d",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141559,7 +141692,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:12:script:python:b624bc13c415cf1d9b06848d10f8298632734fe1521d9503aaf92e0a531e1503",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 12,
       "line_digest": "b624bc13c415cf1d9b06848d10f8298632734fe1521d9503aaf92e0a531e1503",
       "reference_kind": "script",
@@ -141580,7 +141713,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141588,10 +141721,41 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:124:script:python:8163df79c75cf7717a6306cff6de34da15f809d4e27232001438b8c2dbfd42d2",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:121:script:python:836544d85846aeecac57d71816ea3576318784655c7fd3dee68e9489f4bdad1d",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 124,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 121,
+      "line_digest": "836544d85846aeecac57d71816ea3576318784655c7fd3dee68e9489f4bdad1d",
+      "reference_kind": "script",
+      "marker": "python",
+      "owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "source_byte_length": 7345,
+      "evidence_refs": [
+        "script/arforge-python-consumer-audit.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:128:script:python:8163df79c75cf7717a6306cff6de34da15f809d4e27232001438b8c2dbfd42d2",
+      "file_path": "script/arforge-python-consumer-audit.test.ts",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 128,
       "line_digest": "8163df79c75cf7717a6306cff6de34da15f809d4e27232001438b8c2dbfd42d2",
       "reference_kind": "script",
       "marker": "python",
@@ -141611,7 +141775,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141619,10 +141783,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:125:script:python:fe4a7b1050d73ddbae113213b19e0c7530a516056e4de10502bcad6e36b8c557",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:129:script:python:fe4a7b1050d73ddbae113213b19e0c7530a516056e4de10502bcad6e36b8c557",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 125,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 129,
       "line_digest": "fe4a7b1050d73ddbae113213b19e0c7530a516056e4de10502bcad6e36b8c557",
       "reference_kind": "script",
       "marker": "python",
@@ -141642,7 +141806,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141652,7 +141816,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:13:script:python:ae29e145b328d5f0d1d60b59429944d2f6c878f3ad47a2f453c8ab3e3c0b0bc2",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 13,
       "line_digest": "ae29e145b328d5f0d1d60b59429944d2f6c878f3ad47a2f453c8ab3e3c0b0bc2",
       "reference_kind": "script",
@@ -141673,7 +141837,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141681,10 +141845,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:131:script:python:4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:136:script:python:4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 131,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 136,
       "line_digest": "4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
       "reference_kind": "script",
       "marker": "python",
@@ -141704,38 +141868,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
-      "evidence_refs": [
-        "script/arforge-python-consumer-audit.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:137:script:python:656f29c4e007015dc5447c756740c164772752246e61e6510d5893195a236b69",
-      "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 137,
-      "line_digest": "656f29c4e007015dc5447c756740c164772752246e61e6510d5893195a236b69",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141745,7 +141878,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:14:script:python:f0b9e0f8898648863afe9ee78e6456883a165cafadbf00b69f87d719caa96a83",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 14,
       "line_digest": "f0b9e0f8898648863afe9ee78e6456883a165cafadbf00b69f87d719caa96a83",
       "reference_kind": "script",
@@ -141766,7 +141899,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141774,11 +141907,11 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:17:script:python:98a4539a5ba342199d05b3748e0bc2dbfa666fd623b5d5c18b591fa56b460b4c",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:142:script:python:656f29c4e007015dc5447c756740c164772752246e61e6510d5893195a236b69",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 17,
-      "line_digest": "98a4539a5ba342199d05b3748e0bc2dbfa666fd623b5d5c18b591fa56b460b4c",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 142,
+      "line_digest": "656f29c4e007015dc5447c756740c164772752246e61e6510d5893195a236b69",
       "reference_kind": "script",
       "marker": "python",
       "owner": {
@@ -141797,7 +141930,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141805,10 +141938,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:24:import:.py:cec6a93b04447e02107000af4203e61d9633ad2d6bbfe07e2fcbcf1655be1762",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:23:import:.py:cec6a93b04447e02107000af4203e61d9633ad2d6bbfe07e2fcbcf1655be1762",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 24,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 23,
       "line_digest": "cec6a93b04447e02107000af4203e61d9633ad2d6bbfe07e2fcbcf1655be1762",
       "reference_kind": "import",
       "marker": ".py",
@@ -141828,7 +141961,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141836,10 +141969,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:26:import:.py:523c4682b166883f73b00e9df0d9286a511288462a17690c0bb7a717c3146b6a",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:25:import:.py:523c4682b166883f73b00e9df0d9286a511288462a17690c0bb7a717c3146b6a",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 26,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 25,
       "line_digest": "523c4682b166883f73b00e9df0d9286a511288462a17690c0bb7a717c3146b6a",
       "reference_kind": "import",
       "marker": ".py",
@@ -141859,7 +141992,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141867,10 +142000,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:30:import:.py:2f78305ab4be71e2e0eecfb3f91502b63b71ab4dd6e14224350ff476f5e91f9a",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:29:import:.py:2f78305ab4be71e2e0eecfb3f91502b63b71ab4dd6e14224350ff476f5e91f9a",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 30,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 29,
       "line_digest": "2f78305ab4be71e2e0eecfb3f91502b63b71ab4dd6e14224350ff476f5e91f9a",
       "reference_kind": "import",
       "marker": ".py",
@@ -141890,7 +142023,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141898,10 +142031,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:33:import:.py:1ce230aba0bb73471ae9f4d6346efc8bbd8ef91b3ba6b90a1000f4a644db2135",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:32:import:.py:1ce230aba0bb73471ae9f4d6346efc8bbd8ef91b3ba6b90a1000f4a644db2135",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 33,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 32,
       "line_digest": "1ce230aba0bb73471ae9f4d6346efc8bbd8ef91b3ba6b90a1000f4a644db2135",
       "reference_kind": "import",
       "marker": ".py",
@@ -141921,7 +142054,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141929,10 +142062,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:34:import:.py:f8adc8bce0bc98f04b6c0c66cd11a245e9e1bad92acf849395d6dd54a2576231",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:33:import:.py:f8adc8bce0bc98f04b6c0c66cd11a245e9e1bad92acf849395d6dd54a2576231",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 34,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 33,
       "line_digest": "f8adc8bce0bc98f04b6c0c66cd11a245e9e1bad92acf849395d6dd54a2576231",
       "reference_kind": "import",
       "marker": ".py",
@@ -141952,7 +142085,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141960,10 +142093,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:35:import:.py:62017a7c53188fd72500558dbbedb905f39a3fd13004047201ecbe97d6690c58",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:34:import:.py:62017a7c53188fd72500558dbbedb905f39a3fd13004047201ecbe97d6690c58",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 35,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 34,
       "line_digest": "62017a7c53188fd72500558dbbedb905f39a3fd13004047201ecbe97d6690c58",
       "reference_kind": "import",
       "marker": ".py",
@@ -141983,7 +142116,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -141991,10 +142124,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:36:import:.py:f47fbf0fb98146e665a700c150e852fd7873508b3c8ef7289f3d96ded2a88d0c",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:35:import:.py:f47fbf0fb98146e665a700c150e852fd7873508b3c8ef7289f3d96ded2a88d0c",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 36,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 35,
       "line_digest": "f47fbf0fb98146e665a700c150e852fd7873508b3c8ef7289f3d96ded2a88d0c",
       "reference_kind": "import",
       "marker": ".py",
@@ -142014,7 +142147,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142022,10 +142155,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:42:script:python:371c8c97877dcd0863607c65be65b7f029269b5d1a2bfdd22ea54e3abe61f55c",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:41:script:python:371c8c97877dcd0863607c65be65b7f029269b5d1a2bfdd22ea54e3abe61f55c",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 42,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 41,
       "line_digest": "371c8c97877dcd0863607c65be65b7f029269b5d1a2bfdd22ea54e3abe61f55c",
       "reference_kind": "script",
       "marker": "python",
@@ -142045,7 +142178,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142055,7 +142188,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:49:script:python:bc893f81e0cefc2bff063b3363dbf2c5afeaa72a36f208b955d6e4930af35791",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 49,
       "line_digest": "bc893f81e0cefc2bff063b3363dbf2c5afeaa72a36f208b955d6e4930af35791",
       "reference_kind": "script",
@@ -142076,7 +142209,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142086,7 +142219,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:54:script:python:0ef0cbe18d57397ed6332e2dcd0b88f6efd16cc69a558a4c6b9111e979c7c799",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 54,
       "line_digest": "0ef0cbe18d57397ed6332e2dcd0b88f6efd16cc69a558a4c6b9111e979c7c799",
       "reference_kind": "script",
@@ -142107,7 +142240,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142117,7 +142250,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:58:script:python:a1181b1921420b41db1c5b25498dc2a5421a2e250fb84cf778bfd62cdc528e38",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 58,
       "line_digest": "a1181b1921420b41db1c5b25498dc2a5421a2e250fb84cf778bfd62cdc528e38",
       "reference_kind": "script",
@@ -142138,7 +142271,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142148,7 +142281,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:69:import:.py:557b24f56094074b001149a1c60c7d8e9d1b81cfdaf9799c6c9370f2f196ac4c",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 69,
       "line_digest": "557b24f56094074b001149a1c60c7d8e9d1b81cfdaf9799c6c9370f2f196ac4c",
       "reference_kind": "import",
@@ -142169,7 +142302,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142179,7 +142312,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:7:script:python:ba69bbecde8f0c4bc1ee6ddcfd49be98f892bed102bcc19e36509e30fe41199d",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 7,
       "line_digest": "ba69bbecde8f0c4bc1ee6ddcfd49be98f892bed102bcc19e36509e30fe41199d",
       "reference_kind": "script",
@@ -142200,7 +142333,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142210,7 +142343,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:72:script:python:0bd5db2d4c01cbbb3b44769c21067c2ae80a2bc3bf696417f1a86b2894310ebb",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 72,
       "line_digest": "0bd5db2d4c01cbbb3b44769c21067c2ae80a2bc3bf696417f1a86b2894310ebb",
       "reference_kind": "script",
@@ -142231,7 +142364,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142241,7 +142374,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:74:script:python:e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 74,
       "line_digest": "e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
       "reference_kind": "script",
@@ -142262,7 +142395,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142272,7 +142405,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:79:script:python:3433324519d0054d4cc76d7c3803c5c9f8ee434218021aa0605f6ef2d7241f55",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 79,
       "line_digest": "3433324519d0054d4cc76d7c3803c5c9f8ee434218021aa0605f6ef2d7241f55",
       "reference_kind": "script",
@@ -142293,7 +142426,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142303,7 +142436,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:8:script:python:f6c77035109e7fba5e6818c9afdde8bbc5cdc3a8c6a1a995d9bac7fa6d5036d1",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 8,
       "line_digest": "f6c77035109e7fba5e6818c9afdde8bbc5cdc3a8c6a1a995d9bac7fa6d5036d1",
       "reference_kind": "script",
@@ -142324,7 +142457,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142332,10 +142465,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:81:script:python:4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:82:script:python:4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 81,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 82,
       "line_digest": "4d82826b4a8ad9808e449c5ff81829e24929fabd33ffcf23f66ad38c73711be2",
       "reference_kind": "script",
       "marker": "python",
@@ -142355,7 +142488,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142363,10 +142496,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:83:script:python:e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:84:script:python:e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 83,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 84,
       "line_digest": "e74f4a3ea09d3636a0539a65f42e427aa391e6f4a899a83ef974ce6a1274a372",
       "reference_kind": "script",
       "marker": "python",
@@ -142386,7 +142519,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142396,7 +142529,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:9:script:python:c2f6c5582aabd165ded1e958ba1cca50e4a902ccda31e16a17617ef966d23e40",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
       "line": 9,
       "line_digest": "c2f6c5582aabd165ded1e958ba1cca50e4a902ccda31e16a17617ef966d23e40",
       "reference_kind": "script",
@@ -142417,7 +142550,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142425,10 +142558,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:91:import:.py:fbd8ecac240e93080858e933d057268cd124e9bb767281ba6f4537d1b7d5ac36",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:93:import:.py:fbd8ecac240e93080858e933d057268cd124e9bb767281ba6f4537d1b7d5ac36",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 91,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 93,
       "line_digest": "fbd8ecac240e93080858e933d057268cd124e9bb767281ba6f4537d1b7d5ac36",
       "reference_kind": "import",
       "marker": ".py",
@@ -142448,7 +142581,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142456,10 +142589,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:94:script:python:98f5e317fae41b9a5d00c897e4b71cfdbb4a2f1d33e307f073ce8e1d776dc208",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:96:script:python:98f5e317fae41b9a5d00c897e4b71cfdbb4a2f1d33e307f073ce8e1d776dc208",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 94,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 96,
       "line_digest": "98f5e317fae41b9a5d00c897e4b71cfdbb4a2f1d33e307f073ce8e1d776dc208",
       "reference_kind": "script",
       "marker": "python",
@@ -142479,7 +142612,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -142487,10 +142620,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:97:import:.py:0f4fbfca98ef80dd99faf5da0667867c1d1b9709827f4f4d0076d6350c286d0d",
+      "leaf_id": "PY007:script/arforge-python-consumer-audit.test.ts:99:import:.py:0f4fbfca98ef80dd99faf5da0667867c1d1b9709827f4f4d0076d6350c286d0d",
       "file_path": "script/arforge-python-consumer-audit.test.ts",
-      "source_digest": "939160288bd0a1d6f64e9c7eabd581bb3ac37e38c53c512e568e75a64b34cdc9",
-      "line": 97,
+      "source_digest": "62bb676876582efdfb90314c0b6c9b9c95e88e46ca5bfb4de25ef324d3937dfb",
+      "line": 99,
       "line_digest": "0f4fbfca98ef80dd99faf5da0667867c1d1b9709827f4f4d0076d6350c286d0d",
       "reference_kind": "import",
       "marker": ".py",
@@ -142510,7 +142643,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 7122,
+      "source_byte_length": 7345,
       "evidence_refs": [
         "script/arforge-python-consumer-audit.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145277,10 +145410,41 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:100:script:python:745f2c26f50e7838fed477ffd8d95b3ade95c427d7d7700cdcc53a29ad4c386a",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:100:script:python:80ddd5d0720a7b1c5e3747fe59515751c9edd72c397898b36ca4dd13e75d9164",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
       "line": 100,
+      "line_digest": "80ddd5d0720a7b1c5e3747fe59515751c9edd72c397898b36ca4dd13e75d9164",
+      "reference_kind": "script",
+      "marker": "python",
+      "owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "source_byte_length": 5173,
+      "evidence_refs": [
+        "script/arforge-python-dependencies-ledger.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:104:script:python:745f2c26f50e7838fed477ffd8d95b3ade95c427d7d7700cdcc53a29ad4c386a",
+      "file_path": "script/arforge-python-dependencies-ledger.test.ts",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 104,
       "line_digest": "745f2c26f50e7838fed477ffd8d95b3ade95c427d7d7700cdcc53a29ad4c386a",
       "reference_kind": "script",
       "marker": "python",
@@ -145300,7 +145464,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145308,10 +145472,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:103:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:107:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 103,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 107,
       "line_digest": "72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "reference_kind": "script",
       "marker": "python",
@@ -145331,7 +145495,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145339,10 +145503,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:109:script:python:613414ee38e9c26c5783d2913f52385666ee0091c315990d9d4354eb4f915739",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:113:script:python:613414ee38e9c26c5783d2913f52385666ee0091c315990d9d4354eb4f915739",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 109,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 113,
       "line_digest": "613414ee38e9c26c5783d2913f52385666ee0091c315990d9d4354eb4f915739",
       "reference_kind": "script",
       "marker": "python",
@@ -145362,7 +145526,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145370,41 +145534,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:11:script:python:0e3f26692de697e333db8d52b4f79fa49a66c5f76cd469e6b4d0d55d0297c335",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:12:script:agent-python:5f6b1e146c017995918e1cdc35ee02b6e6ab1109158f1893d162b2663a721d97",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 11,
-      "line_digest": "0e3f26692de697e333db8d52b4f79fa49a66c5f76cd469e6b4d0d55d0297c335",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 4993,
-      "evidence_refs": [
-        "script/arforge-python-dependencies-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:13:script:agent-python:5f6b1e146c017995918e1cdc35ee02b6e6ab1109158f1893d162b2663a721d97",
-      "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 13,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 12,
       "line_digest": "5f6b1e146c017995918e1cdc35ee02b6e6ab1109158f1893d162b2663a721d97",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -145424,7 +145557,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145432,10 +145565,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:14:script:.venv:dffee32213813142f05dcff877cb045ff84de5c3d4bb2f1338b445d4df535089",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:13:script:.venv:dffee32213813142f05dcff877cb045ff84de5c3d4bb2f1338b445d4df535089",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 14,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 13,
       "line_digest": "dffee32213813142f05dcff877cb045ff84de5c3d4bb2f1338b445d4df535089",
       "reference_kind": "script",
       "marker": ".venv",
@@ -145455,7 +145588,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145463,10 +145596,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:17:dependency:pyproject:4420206466a8c2401e764f8fe37ed71d641b87ba7124ee7095e20d03d8d75543",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:16:dependency:pyproject:4420206466a8c2401e764f8fe37ed71d641b87ba7124ee7095e20d03d8d75543",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 17,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 16,
       "line_digest": "4420206466a8c2401e764f8fe37ed71d641b87ba7124ee7095e20d03d8d75543",
       "reference_kind": "dependency",
       "marker": "pyproject",
@@ -145486,7 +145619,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145494,10 +145627,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:17:dependency:pytest:4420206466a8c2401e764f8fe37ed71d641b87ba7124ee7095e20d03d8d75543",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:16:dependency:pytest:4420206466a8c2401e764f8fe37ed71d641b87ba7124ee7095e20d03d8d75543",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 17,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 16,
       "line_digest": "4420206466a8c2401e764f8fe37ed71d641b87ba7124ee7095e20d03d8d75543",
       "reference_kind": "dependency",
       "marker": "pytest",
@@ -145517,7 +145650,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145525,10 +145658,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:18:script:python:7ded7dddec44e6b48d80eead84e5038b0d1ee30ef69b6627e46d297bec24c44f",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:17:script:python:7ded7dddec44e6b48d80eead84e5038b0d1ee30ef69b6627e46d297bec24c44f",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 18,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 17,
       "line_digest": "7ded7dddec44e6b48d80eead84e5038b0d1ee30ef69b6627e46d297bec24c44f",
       "reference_kind": "script",
       "marker": "python",
@@ -145548,7 +145681,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145556,10 +145689,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:19:script:python:24d7bfd3b3064adfa0a9f7209f143375a63d2aba2c96d593f4b54f3d14f1f8fb",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:18:script:python:24d7bfd3b3064adfa0a9f7209f143375a63d2aba2c96d593f4b54f3d14f1f8fb",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 19,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 18,
       "line_digest": "24d7bfd3b3064adfa0a9f7209f143375a63d2aba2c96d593f4b54f3d14f1f8fb",
       "reference_kind": "script",
       "marker": "python",
@@ -145579,7 +145712,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145587,10 +145720,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:20:script:agent-python:c751b05a31015d22b56023d80642dc8af0c24b145d05c2d7a63498272a8eae36",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:19:script:agent-python:c751b05a31015d22b56023d80642dc8af0c24b145d05c2d7a63498272a8eae36",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 20,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 19,
       "line_digest": "c751b05a31015d22b56023d80642dc8af0c24b145d05c2d7a63498272a8eae36",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -145610,7 +145743,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145620,7 +145753,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:50:script:python:d80ab7c3a24483ca9a5c30994943ddd5ca86e564fc667ec10ea33671f8003f27",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
       "line": 50,
       "line_digest": "d80ab7c3a24483ca9a5c30994943ddd5ca86e564fc667ec10ea33671f8003f27",
       "reference_kind": "script",
@@ -145641,7 +145774,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145651,7 +145784,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:54:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
       "line": 54,
       "line_digest": "322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "reference_kind": "script",
@@ -145672,7 +145805,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145682,7 +145815,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:6:script:python:8d155bed97159c7355c1c51f73f7d4128259d980ccd15347ca6a47431398f8e9",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
       "line": 6,
       "line_digest": "8d155bed97159c7355c1c51f73f7d4128259d980ccd15347ca6a47431398f8e9",
       "reference_kind": "script",
@@ -145703,7 +145836,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145711,10 +145844,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:61:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:62:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 61,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 62,
       "line_digest": "72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "reference_kind": "script",
       "marker": "python",
@@ -145734,7 +145867,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145742,10 +145875,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:62:script:python:8845ceec81a16f252b0a22dee6156fcb6e9fb3a140880d452d9dc4927bb7a091",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:63:script:python:8845ceec81a16f252b0a22dee6156fcb6e9fb3a140880d452d9dc4927bb7a091",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 62,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 63,
       "line_digest": "8845ceec81a16f252b0a22dee6156fcb6e9fb3a140880d452d9dc4927bb7a091",
       "reference_kind": "script",
       "marker": "python",
@@ -145765,7 +145898,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145773,10 +145906,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:63:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:64:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 63,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 64,
       "line_digest": "322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "reference_kind": "script",
       "marker": "python",
@@ -145796,7 +145929,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145804,10 +145937,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:70:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:72:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 70,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 72,
       "line_digest": "72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "reference_kind": "script",
       "marker": "python",
@@ -145827,7 +145960,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145835,10 +145968,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:71:script:agent-python:70a3c2ace5df882ba8f8e67a35b79b2367682e33a76999d136f14489e72ab343",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:73:script:agent-python:70a3c2ace5df882ba8f8e67a35b79b2367682e33a76999d136f14489e72ab343",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 71,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 73,
       "line_digest": "70a3c2ace5df882ba8f8e67a35b79b2367682e33a76999d136f14489e72ab343",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -145858,7 +145991,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145866,10 +145999,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:72:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:74:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 72,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 74,
       "line_digest": "322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "reference_kind": "script",
       "marker": "python",
@@ -145889,38 +146022,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
-      "evidence_refs": [
-        "script/arforge-python-dependencies-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:79:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
-      "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 79,
-      "line_digest": "72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145930,7 +146032,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:8:script:python:66ea529fd1249fa0b877b04b040976c5908c5751bd792d92ae533555eda40526",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
       "line": 8,
       "line_digest": "66ea529fd1249fa0b877b04b040976c5908c5751bd792d92ae533555eda40526",
       "reference_kind": "script",
@@ -145951,7 +146053,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -145959,10 +146061,41 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:85:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:82:script:python:72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
       "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 85,
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 82,
+      "line_digest": "72392116350f1ebe2ecc006578ccf6311b668a70da32cbe0e4244480c2d5872b",
+      "reference_kind": "script",
+      "marker": "python",
+      "owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "source_byte_length": 5173,
+      "evidence_refs": [
+        "script/arforge-python-dependencies-ledger.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:88:script:python:322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
+      "file_path": "script/arforge-python-dependencies-ledger.test.ts",
+      "source_digest": "018311f2e0cdd96dc94f0261fb2afdbe59ff754484381539244283a9b3f76916",
+      "line": 88,
       "line_digest": "322fb6e49c0a995a83e7eac5b179697761ee5c9bb728888672da6a9b0ff50e39",
       "reference_kind": "script",
       "marker": "python",
@@ -145982,38 +146115,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4993,
-      "evidence_refs": [
-        "script/arforge-python-dependencies-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-dependencies-ledger.test.ts:96:script:python:80ddd5d0720a7b1c5e3747fe59515751c9edd72c397898b36ca4dd13e75d9164",
-      "file_path": "script/arforge-python-dependencies-ledger.test.ts",
-      "source_digest": "f66edcd760e708924afc046710c229ac019bc70f15fb84d7790b4ebcd7298194",
-      "line": 96,
-      "line_digest": "80ddd5d0720a7b1c5e3747fe59515751c9edd72c397898b36ca4dd13e75d9164",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 4993,
+      "source_byte_length": 5173,
       "evidence_refs": [
         "script/arforge-python-dependencies-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147511,7 +147613,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-ledger.test.ts:10:script:python:a9c9d4e3d9655376fb2d08ebf560c287cf4b5a8fcded76079fc91409ba88bc4b",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
       "line": 10,
       "line_digest": "a9c9d4e3d9655376fb2d08ebf560c287cf4b5a8fcded76079fc91409ba88bc4b",
       "reference_kind": "script",
@@ -147532,7 +147634,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147540,10 +147642,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:108:import:.py:a89194b8fbcffe59dfc556f72dfe384798d29e6727f9f2939f604bbec56fc15f",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:112:import:.py:a89194b8fbcffe59dfc556f72dfe384798d29e6727f9f2939f604bbec56fc15f",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 108,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 112,
       "line_digest": "a89194b8fbcffe59dfc556f72dfe384798d29e6727f9f2939f604bbec56fc15f",
       "reference_kind": "import",
       "marker": ".py",
@@ -147563,7 +147665,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147571,10 +147673,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:109:import:.py:b881a514461a7f67a7075ca312d1a4a754b76ed8991c3d8c2327283aab5d5c1c",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:113:import:.py:b881a514461a7f67a7075ca312d1a4a754b76ed8991c3d8c2327283aab5d5c1c",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 109,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 113,
       "line_digest": "b881a514461a7f67a7075ca312d1a4a754b76ed8991c3d8c2327283aab5d5c1c",
       "reference_kind": "import",
       "marker": ".py",
@@ -147594,7 +147696,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147602,41 +147704,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:13:script:python:afc21f54b5cecd6115378c0169248ba26048c165adbf5937953fe3da69d3348f",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:16:import:.py:38d84f40337522f20b53f04dde8e888d51ca3024d6fa870be488929908591fc6",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 13,
-      "line_digest": "afc21f54b5cecd6115378c0169248ba26048c165adbf5937953fe3da69d3348f",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 4715,
-      "evidence_refs": [
-        "script/arforge-python-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:17:import:.py:38d84f40337522f20b53f04dde8e888d51ca3024d6fa870be488929908591fc6",
-      "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 17,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 16,
       "line_digest": "38d84f40337522f20b53f04dde8e888d51ca3024d6fa870be488929908591fc6",
       "reference_kind": "import",
       "marker": ".py",
@@ -147656,7 +147727,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147664,10 +147735,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:20:import:.py:2c62ed3d949c024b06f325faed074d4dec7cb58e8a2e00a0bfee580232493fbb",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:19:import:.py:2c62ed3d949c024b06f325faed074d4dec7cb58e8a2e00a0bfee580232493fbb",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 20,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 19,
       "line_digest": "2c62ed3d949c024b06f325faed074d4dec7cb58e8a2e00a0bfee580232493fbb",
       "reference_kind": "import",
       "marker": ".py",
@@ -147687,7 +147758,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147697,7 +147768,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-ledger.test.ts:40:script:python:01d0460b46fce8b2f59fe0206c39905075bcad338a49586a98370f056b687ba4",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
       "line": 40,
       "line_digest": "01d0460b46fce8b2f59fe0206c39905075bcad338a49586a98370f056b687ba4",
       "reference_kind": "script",
@@ -147718,7 +147789,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147728,7 +147799,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-ledger.test.ts:42:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
       "line": 42,
       "line_digest": "59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "reference_kind": "script",
@@ -147749,7 +147820,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147757,10 +147828,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:50:import:.py:25f2a7b4d0a7c282538f52099addf4180586818046722bf9295c9c2d556bf4bc",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:51:import:.py:25f2a7b4d0a7c282538f52099addf4180586818046722bf9295c9c2d556bf4bc",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 50,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 51,
       "line_digest": "25f2a7b4d0a7c282538f52099addf4180586818046722bf9295c9c2d556bf4bc",
       "reference_kind": "import",
       "marker": ".py",
@@ -147780,7 +147851,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147788,10 +147859,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:51:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:52:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 51,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 52,
       "line_digest": "59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "reference_kind": "script",
       "marker": "python",
@@ -147811,7 +147882,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147819,10 +147890,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:64:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:66:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 64,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 66,
       "line_digest": "59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "reference_kind": "script",
       "marker": "python",
@@ -147842,7 +147913,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147852,7 +147923,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-ledger.test.ts:7:script:python:82d743feb865d6fce38743d16e754621331c0b57b1b03113e4a10aeecda2571c",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
       "line": 7,
       "line_digest": "82d743feb865d6fce38743d16e754621331c0b57b1b03113e4a10aeecda2571c",
       "reference_kind": "script",
@@ -147873,7 +147944,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147881,10 +147952,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:79:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:82:script:python:59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 79,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 82,
       "line_digest": "59416c2dc15ff1b5a77b0df203745cfcb041d9d914a579f3046da43deaa36613",
       "reference_kind": "script",
       "marker": "python",
@@ -147904,69 +147975,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
-      "evidence_refs": [
-        "script/arforge-python-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:88:import:.py:4779f0ab76424e821ad22c3f0fc393c13118d39feb0fddbac1fb7469044bb74c",
-      "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 88,
-      "line_digest": "4779f0ab76424e821ad22c3f0fc393c13118d39feb0fddbac1fb7469044bb74c",
-      "reference_kind": "import",
-      "marker": ".py",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 4715,
-      "evidence_refs": [
-        "script/arforge-python-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:89:import:.py:44075d46e339690532cff89a9131995c39e2ba58b25992f58c890b87827d917e",
-      "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 89,
-      "line_digest": "44075d46e339690532cff89a9131995c39e2ba58b25992f58c890b87827d917e",
-      "reference_kind": "import",
-      "marker": ".py",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -147976,7 +147985,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-ledger.test.ts:9:script:python:b9877937e60232fe4118c0053ba6ed980dd0698f1b60af1066d09b8ffa2fe0cb",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
       "line": 9,
       "line_digest": "b9877937e60232fe4118c0053ba6ed980dd0698f1b60af1066d09b8ffa2fe0cb",
       "reference_kind": "script",
@@ -147997,7 +148006,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -148005,10 +148014,72 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:91:import:.py:02bc05ae895dd46b5d09f8951e1b54d7fe258e069bed05b9c87b906dc62e2fc0",
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:92:import:.py:4779f0ab76424e821ad22c3f0fc393c13118d39feb0fddbac1fb7469044bb74c",
       "file_path": "script/arforge-python-ledger.test.ts",
-      "source_digest": "3da3535c9f8a5fce7a854166f0e486103468cc5559a52a593c4071e1635b5e42",
-      "line": 91,
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 92,
+      "line_digest": "4779f0ab76424e821ad22c3f0fc393c13118d39feb0fddbac1fb7469044bb74c",
+      "reference_kind": "import",
+      "marker": ".py",
+      "owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "source_byte_length": 4901,
+      "evidence_refs": [
+        "script/arforge-python-ledger.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:93:import:.py:44075d46e339690532cff89a9131995c39e2ba58b25992f58c890b87827d917e",
+      "file_path": "script/arforge-python-ledger.test.ts",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 93,
+      "line_digest": "44075d46e339690532cff89a9131995c39e2ba58b25992f58c890b87827d917e",
+      "reference_kind": "import",
+      "marker": ".py",
+      "owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "source_byte_length": 4901,
+      "evidence_refs": [
+        "script/arforge-python-ledger.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:script/arforge-python-ledger.test.ts:95:import:.py:02bc05ae895dd46b5d09f8951e1b54d7fe258e069bed05b9c87b906dc62e2fc0",
+      "file_path": "script/arforge-python-ledger.test.ts",
+      "source_digest": "08d1a0267c710df3ee2bd938abf24aea806d22fc2573ce799ac7297b764b2d9c",
+      "line": 95,
       "line_digest": "02bc05ae895dd46b5d09f8951e1b54d7fe258e069bed05b9c87b906dc62e2fc0",
       "reference_kind": "import",
       "marker": ".py",
@@ -148028,7 +148099,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 4715,
+      "source_byte_length": 4901,
       "evidence_refs": [
         "script/arforge-python-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149524,41 +149595,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:11:script:python:7a27ede5abdb4e00c1f4124e8abf415fb3606b5e744376654385f2783e86d84f",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:16:import:.py:a29e6237d5bbf3fd911251cb70e2d2674a552ed17ac8aa96dd9bf66219ae37b4",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 11,
-      "line_digest": "7a27ede5abdb4e00c1f4124e8abf415fb3606b5e744376654385f2783e86d84f",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 3343,
-      "evidence_refs": [
-        "script/arforge-python-tests-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:17:import:.py:a29e6237d5bbf3fd911251cb70e2d2674a552ed17ac8aa96dd9bf66219ae37b4",
-      "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 17,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 16,
       "line_digest": "a29e6237d5bbf3fd911251cb70e2d2674a552ed17ac8aa96dd9bf66219ae37b4",
       "reference_kind": "import",
       "marker": ".py",
@@ -149578,7 +149618,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149586,10 +149626,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:18:import:.py:5d8f04a5e442b1d05b8e43af846ddc16c27d3f693b9886b0306880d68d3a5176",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:17:import:.py:5d8f04a5e442b1d05b8e43af846ddc16c27d3f693b9886b0306880d68d3a5176",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 18,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 17,
       "line_digest": "5d8f04a5e442b1d05b8e43af846ddc16c27d3f693b9886b0306880d68d3a5176",
       "reference_kind": "import",
       "marker": ".py",
@@ -149609,7 +149649,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149617,10 +149657,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:19:import:.py:ea820e299a2ada7d5a4cfb78a9bf33aad4e5f3dc9bb77ca1eff8972560fa7c55",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:18:import:.py:ea820e299a2ada7d5a4cfb78a9bf33aad4e5f3dc9bb77ca1eff8972560fa7c55",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 19,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 18,
       "line_digest": "ea820e299a2ada7d5a4cfb78a9bf33aad4e5f3dc9bb77ca1eff8972560fa7c55",
       "reference_kind": "import",
       "marker": ".py",
@@ -149640,7 +149680,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149648,10 +149688,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:20:import:.py:4f9a73c48d461c6df1d88be73b15b0c4762aa37eb99e8e781746eb0d30989391",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:19:import:.py:4f9a73c48d461c6df1d88be73b15b0c4762aa37eb99e8e781746eb0d30989391",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 20,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 19,
       "line_digest": "4f9a73c48d461c6df1d88be73b15b0c4762aa37eb99e8e781746eb0d30989391",
       "reference_kind": "import",
       "marker": ".py",
@@ -149671,7 +149711,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149681,7 +149721,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:36:script:python:244fe47714cb24ae62cacdebc6a0f8b233ea6d9128660d0b875b4403f835f1ba",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
       "line": 36,
       "line_digest": "244fe47714cb24ae62cacdebc6a0f8b233ea6d9128660d0b875b4403f835f1ba",
       "reference_kind": "script",
@@ -149702,7 +149742,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149712,7 +149752,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:37:script:python:a2a08e10ae089c3904d78ff695ddfab8b606f52933620c578f4bafc50955f19d",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
       "line": 37,
       "line_digest": "a2a08e10ae089c3904d78ff695ddfab8b606f52933620c578f4bafc50955f19d",
       "reference_kind": "script",
@@ -149733,7 +149773,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149743,7 +149783,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:39:script:python:0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
       "line": 39,
       "line_digest": "0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
       "reference_kind": "script",
@@ -149764,7 +149804,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149772,10 +149812,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:46:script:python:51f4ff2f44cc843e814b9d0c0f65b769f053be4ea49b739bfa5c7bc4e4332b75",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:47:script:python:51f4ff2f44cc843e814b9d0c0f65b769f053be4ea49b739bfa5c7bc4e4332b75",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 46,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 47,
       "line_digest": "51f4ff2f44cc843e814b9d0c0f65b769f053be4ea49b739bfa5c7bc4e4332b75",
       "reference_kind": "script",
       "marker": "python",
@@ -149795,7 +149835,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149803,10 +149843,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:47:import:.py:57b7471408c1428a984f99c28feb7fe45729adc81d2d4d1e89810d557f8b02a3",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:48:import:.py:57b7471408c1428a984f99c28feb7fe45729adc81d2d4d1e89810d557f8b02a3",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 47,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 48,
       "line_digest": "57b7471408c1428a984f99c28feb7fe45729adc81d2d4d1e89810d557f8b02a3",
       "reference_kind": "import",
       "marker": ".py",
@@ -149826,7 +149866,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149834,10 +149874,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:48:script:python:0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:49:script:python:0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 48,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 49,
       "line_digest": "0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
       "reference_kind": "script",
       "marker": "python",
@@ -149857,7 +149897,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149865,10 +149905,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:55:script:python:51f4ff2f44cc843e814b9d0c0f65b769f053be4ea49b739bfa5c7bc4e4332b75",
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:57:script:python:51f4ff2f44cc843e814b9d0c0f65b769f053be4ea49b739bfa5c7bc4e4332b75",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 55,
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 57,
       "line_digest": "51f4ff2f44cc843e814b9d0c0f65b769f053be4ea49b739bfa5c7bc4e4332b75",
       "reference_kind": "script",
       "marker": "python",
@@ -149888,38 +149928,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
-      "evidence_refs": [
-        "script/arforge-python-tests-ledger.test.ts",
-        "docs/evidence/implementation/owner-registry.v1.json"
-      ],
-      "work_package": "PY-007"
-    },
-    {
-      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:59:script:python:0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
-      "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
-      "line": 59,
-      "line_digest": "0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
-      "reference_kind": "script",
-      "marker": "python",
-      "owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "disposition": "FIXTURE",
-      "status": "OPEN",
-      "target_owner": {
-        "domain": "cli",
-        "service_path": "packages/arforge/src/cli/operations-api.ts",
-        "service_symbols": [
-          "createOperationsApi"
-        ]
-      },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149929,7 +149938,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:6:script:python:d3e00ed0fe8766f4c29c65cf38331218d7f1b8d790ac311a406329199691d055",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
       "line": 6,
       "line_digest": "d3e00ed0fe8766f4c29c65cf38331218d7f1b8d790ac311a406329199691d055",
       "reference_kind": "script",
@@ -149950,7 +149959,38 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
+      "evidence_refs": [
+        "script/arforge-python-tests-ledger.test.ts",
+        "docs/evidence/implementation/owner-registry.v1.json"
+      ],
+      "work_package": "PY-007"
+    },
+    {
+      "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:61:script:python:0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
+      "file_path": "script/arforge-python-tests-ledger.test.ts",
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
+      "line": 61,
+      "line_digest": "0f4d39ae31e6ff79a4741545ff47c5d6fae3a1b4d59f75bed0b5f0a99b0e7ab4",
+      "reference_kind": "script",
+      "marker": "python",
+      "owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "disposition": "FIXTURE",
+      "status": "OPEN",
+      "target_owner": {
+        "domain": "cli",
+        "service_path": "packages/arforge/src/cli/operations-api.ts",
+        "service_symbols": [
+          "createOperationsApi"
+        ]
+      },
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -149960,7 +150000,7 @@
     {
       "leaf_id": "PY007:script/arforge-python-tests-ledger.test.ts:8:script:python:adc32fcb393a321a464532ff5eebc28b6fbaa7ae7300b975dc876e12d7e2e465",
       "file_path": "script/arforge-python-tests-ledger.test.ts",
-      "source_digest": "5bca7488e17f73827488404773ca6132016cac6c4539a5144d273cfd7abbf581",
+      "source_digest": "883eff1cf69721db2bdbbe29f4cbf875279aa7c8e8860aaae7dc117f1db3278e",
       "line": 8,
       "line_digest": "adc32fcb393a321a464532ff5eebc28b6fbaa7ae7300b975dc876e12d7e2e465",
       "reference_kind": "script",
@@ -149981,7 +150021,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3343,
+      "source_byte_length": 3433,
       "evidence_refs": [
         "script/arforge-python-tests-ledger.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151198,10 +151238,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:100:script:python:15b2516338717729189def19b1cc7a81989eb077d0a17208d357954966e633a6",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:102:script:python:15b2516338717729189def19b1cc7a81989eb077d0a17208d357954966e633a6",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 100,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 102,
       "line_digest": "15b2516338717729189def19b1cc7a81989eb077d0a17208d357954966e633a6",
       "reference_kind": "script",
       "marker": "python",
@@ -151221,7 +151261,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151229,10 +151269,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:114:script:python:fb7769787a999974bcd5342cd05b490fe49a359d388e1e4425491bb648b99aa5",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:117:script:python:fb7769787a999974bcd5342cd05b490fe49a359d388e1e4425491bb648b99aa5",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 114,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 117,
       "line_digest": "fb7769787a999974bcd5342cd05b490fe49a359d388e1e4425491bb648b99aa5",
       "reference_kind": "script",
       "marker": "python",
@@ -151252,7 +151292,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151260,10 +151300,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:114:spawn:spawn(:fb7769787a999974bcd5342cd05b490fe49a359d388e1e4425491bb648b99aa5",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:117:spawn:spawn(:fb7769787a999974bcd5342cd05b490fe49a359d388e1e4425491bb648b99aa5",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 114,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 117,
       "line_digest": "fb7769787a999974bcd5342cd05b490fe49a359d388e1e4425491bb648b99aa5",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -151283,7 +151323,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151291,10 +151331,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:117:spawn:spawn(:1c95356237b63c074dbfaf7d4374ebc268ed1ee50e044532d05af475b184605d",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:120:spawn:spawn(:1c95356237b63c074dbfaf7d4374ebc268ed1ee50e044532d05af475b184605d",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 117,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 120,
       "line_digest": "1c95356237b63c074dbfaf7d4374ebc268ed1ee50e044532d05af475b184605d",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -151314,7 +151354,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151322,10 +151362,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:128:script:python:d6f76bf5b1d65d9511b0012f4af5784a57c16983abbc6348daab3f7d5abe8a7d",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:131:script:python:d6f76bf5b1d65d9511b0012f4af5784a57c16983abbc6348daab3f7d5abe8a7d",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 128,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 131,
       "line_digest": "d6f76bf5b1d65d9511b0012f4af5784a57c16983abbc6348daab3f7d5abe8a7d",
       "reference_kind": "script",
       "marker": "python",
@@ -151345,7 +151385,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151355,7 +151395,7 @@
     {
       "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:16:script:python:5befa9c2effcda39016f2250fabc5de54238b7df94b4e361a361fa4f267e52b4",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
       "line": 16,
       "line_digest": "5befa9c2effcda39016f2250fabc5de54238b7df94b4e361a361fa4f267e52b4",
       "reference_kind": "script",
@@ -151376,7 +151416,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151386,7 +151426,7 @@
     {
       "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:18:script:python:7e93d9c30c9cd13340dd575f567a33f56c8313f694ad03303e261ed4a873618f",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
       "line": 18,
       "line_digest": "7e93d9c30c9cd13340dd575f567a33f56c8313f694ad03303e261ed4a873618f",
       "reference_kind": "script",
@@ -151407,7 +151447,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151417,7 +151457,7 @@
     {
       "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:19:script:python:554772cbae463e44a2b1284e0d380ed1f88a28ec39900c34abf0a1cd99617832",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
       "line": 19,
       "line_digest": "554772cbae463e44a2b1284e0d380ed1f88a28ec39900c34abf0a1cd99617832",
       "reference_kind": "script",
@@ -151438,7 +151478,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151448,7 +151488,7 @@
     {
       "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:23:script:python:5d50796de202643bac13b36b7d12241902b23dd7f9beb4afaebf87146a960646",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
       "line": 23,
       "line_digest": "5d50796de202643bac13b36b7d12241902b23dd7f9beb4afaebf87146a960646",
       "reference_kind": "script",
@@ -151469,7 +151509,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151477,10 +151517,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:30:script:python:8ba2c8d2a6f9e0b4f92326d6818ce1cb9becc77db7dd75811d16f843b8354b55",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:31:script:python:8ba2c8d2a6f9e0b4f92326d6818ce1cb9becc77db7dd75811d16f843b8354b55",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 30,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 31,
       "line_digest": "8ba2c8d2a6f9e0b4f92326d6818ce1cb9becc77db7dd75811d16f843b8354b55",
       "reference_kind": "script",
       "marker": "python",
@@ -151500,7 +151540,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151508,10 +151548,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:40:spawn:spawn(:1c95356237b63c074dbfaf7d4374ebc268ed1ee50e044532d05af475b184605d",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:41:spawn:spawn(:1c95356237b63c074dbfaf7d4374ebc268ed1ee50e044532d05af475b184605d",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 40,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 41,
       "line_digest": "1c95356237b63c074dbfaf7d4374ebc268ed1ee50e044532d05af475b184605d",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -151531,7 +151571,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -151539,10 +151579,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:81:spawn:spawn(:f2d6eedf381b42b116022836039430527ab9d3ee5e206bda076aa218588542b2",
+      "leaf_id": "PY007:script/arforge-ts-boot-gate.test.ts:83:spawn:spawn(:f2d6eedf381b42b116022836039430527ab9d3ee5e206bda076aa218588542b2",
       "file_path": "script/arforge-ts-boot-gate.test.ts",
-      "source_digest": "39ae91ac87407f52cc05eb5084851016650d65a23def900184b671cb73b44aef",
-      "line": 81,
+      "source_digest": "26eb03ca4808c87902d482f05070e81d6a4dd9d2b7de1f8e2db2ecf0f3d81df8",
+      "line": 83,
       "line_digest": "f2d6eedf381b42b116022836039430527ab9d3ee5e206bda076aa218588542b2",
       "reference_kind": "spawn",
       "marker": "spawn(",
@@ -151562,7 +151602,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 5816,
+      "source_byte_length": 5814,
       "evidence_refs": [
         "script/arforge-ts-boot-gate.test.ts",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154670,10 +154710,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:24:script:.venv:91fc62076189ab123a54020f296976b24ded4007a78b43fdfb764e634ad211c5",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:25:script:.venv:91fc62076189ab123a54020f296976b24ded4007a78b43fdfb764e634ad211c5",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 24,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 25,
       "line_digest": "91fc62076189ab123a54020f296976b24ded4007a78b43fdfb764e634ad211c5",
       "reference_kind": "script",
       "marker": ".venv",
@@ -154693,7 +154733,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154701,10 +154741,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:24:script:python:91fc62076189ab123a54020f296976b24ded4007a78b43fdfb764e634ad211c5",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:25:script:python:91fc62076189ab123a54020f296976b24ded4007a78b43fdfb764e634ad211c5",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 24,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 25,
       "line_digest": "91fc62076189ab123a54020f296976b24ded4007a78b43fdfb764e634ad211c5",
       "reference_kind": "script",
       "marker": "python",
@@ -154724,7 +154764,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154734,7 +154774,7 @@
     {
       "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:4:script:agent-python:b058af741e05e30cf7dddb83e1197d572033ae329ad8d8789aa366959c159377",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
       "line": 4,
       "line_digest": "b058af741e05e30cf7dddb83e1197d572033ae329ad8d8789aa366959c159377",
       "reference_kind": "script",
@@ -154755,7 +154795,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154765,7 +154805,7 @@
     {
       "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:4:script:python:b058af741e05e30cf7dddb83e1197d572033ae329ad8d8789aa366959c159377",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
       "line": 4,
       "line_digest": "b058af741e05e30cf7dddb83e1197d572033ae329ad8d8789aa366959c159377",
       "reference_kind": "script",
@@ -154786,7 +154826,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154794,10 +154834,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:59:script:agent-python:7ec80007a64e2592c88592563a08d99bcbcc456a0c0d34e0a08efe43b93a80d8",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:61:script:agent-python:7ec80007a64e2592c88592563a08d99bcbcc456a0c0d34e0a08efe43b93a80d8",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 59,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 61,
       "line_digest": "7ec80007a64e2592c88592563a08d99bcbcc456a0c0d34e0a08efe43b93a80d8",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -154817,7 +154857,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154825,10 +154865,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:62:script:agent-python:ab6364fdcfddf675535cd4ad2c76e7311e117bc350d5d2622db01979b9a8d0a6",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:64:script:agent-python:ab6364fdcfddf675535cd4ad2c76e7311e117bc350d5d2622db01979b9a8d0a6",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 62,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 64,
       "line_digest": "ab6364fdcfddf675535cd4ad2c76e7311e117bc350d5d2622db01979b9a8d0a6",
       "reference_kind": "script",
       "marker": "agent-python",
@@ -154848,7 +154888,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154856,10 +154896,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:64:script:python:72699df938488e28434f312cfd6dfc6005ae5ac08f1a90e421f400009f5eacf4",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:66:script:python:72699df938488e28434f312cfd6dfc6005ae5ac08f1a90e421f400009f5eacf4",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 64,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 66,
       "line_digest": "72699df938488e28434f312cfd6dfc6005ae5ac08f1a90e421f400009f5eacf4",
       "reference_kind": "script",
       "marker": "python",
@@ -154879,7 +154919,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154887,10 +154927,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:65:script:python:c36f8a440c24bec35f1e885fc0d4405b85f9ce47fbab0191a96c99b9a8d44f7d",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:67:script:python:c36f8a440c24bec35f1e885fc0d4405b85f9ce47fbab0191a96c99b9a8d44f7d",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 65,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 67,
       "line_digest": "c36f8a440c24bec35f1e885fc0d4405b85f9ce47fbab0191a96c99b9a8d44f7d",
       "reference_kind": "script",
       "marker": "python",
@@ -154910,7 +154950,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"
@@ -154918,10 +154958,10 @@
       "work_package": "PY-007"
     },
     {
-      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:66:dependency:pytest:59e1a3351c1761364af72a8005cbf66339694b8844fc8eed4433dd7b6a0148f3",
+      "leaf_id": "PY007:scripts/run_final_acceptance_suite.ps1:68:dependency:pytest:59e1a3351c1761364af72a8005cbf66339694b8844fc8eed4433dd7b6a0148f3",
       "file_path": "scripts/run_final_acceptance_suite.ps1",
-      "source_digest": "b19fa198bb3328d3266e258543d4f63ca1a170f155fcc11e6e35724ba524f589",
-      "line": 66,
+      "source_digest": "926c6fba603a8c8ec0a2e339824eab442eeba735ec285b3eb0e625997ff15189",
+      "line": 68,
       "line_digest": "59e1a3351c1761364af72a8005cbf66339694b8844fc8eed4433dd7b6a0148f3",
       "reference_kind": "dependency",
       "marker": "pytest",
@@ -154941,7 +154981,7 @@
           "createOperationsApi"
         ]
       },
-      "source_byte_length": 3481,
+      "source_byte_length": 5449,
       "evidence_refs": [
         "scripts/run_final_acceptance_suite.ps1",
         "docs/evidence/implementation/owner-registry.v1.json"

@@ -4,21 +4,22 @@ import { createHash } from "node:crypto"
 import { createRequire } from "node:module"
 import { createServer } from "node:http"
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { _electron, expect, type ElectronApplication, type Page } from "@playwright/test"
+import { finishAcceptance } from "./acceptance-profile-cleanup.ts"
 
 // Real built desktop renderer, preload, registered IPC handlers and Core runtime.
 // Only the manually browsed website is a fixture. No model request is allowed.
-// Rebuild desktop first, then run this file with Node.js. Retain the isolated
-// profile and evidence for diagnosis; never attach to an existing desktop.
+// Rebuild desktop first, then run this file with Node.js. Keep screenshots and
+// receipts in artifacts. Set ARFORGE_KEEP_ACCEPTANCE_PROFILE=1 for a full trace and profile.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 const desktopRoot = join(root, "packages/desktop")
 const artifacts = join(root, "artifacts")
 await mkdir(artifacts, { recursive: true })
 const runRoot = await mkdtemp(join(artifacts, "browser-workbench-desktop-run-"))
-const workspace = join(runRoot, "workspace")
-const profile = join(runRoot, "profile")
+const keepProfile = process.env.ARFORGE_KEEP_ACCEPTANCE_PROFILE === "1"
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 // Only the fields observed by this standalone E2E project cross the bridge.
 type CapturedBrowserState = { scope: string; pageID: string; url: string }
@@ -35,6 +36,7 @@ const browserInputDigest = (payload: Record<string, string>) =>
 type NativePage = { id: number; url: string; visible: boolean; muted: boolean; bounds: { x: number; y: number; width: number; height: number } }
 let application: ElectronApplication | undefined
 let processHandle: ChildProcess | undefined
+let scratch: string | undefined
 let page: Page | undefined
 let ownerID = 0
 let stage = "prepare"
@@ -68,7 +70,7 @@ const observeDiagnostic = (task: Promise<void>) => {
 }
 const sessionTitles = new Map<string, string>()
 const report: Record<string, unknown> = {
-  passed: false, stage, run_root: runRoot, profile, workspace,
+  passed: false, stage, run_root: runRoot,
   launch_mode: "real-built-desktop", core_mode: "real-local-database",
   browser_content: "loopback-fixture", remote_model: "not-used",
 }
@@ -175,6 +177,10 @@ const navigateWebsite = async (url: string) => {
 }
 
 try {
+  scratch = await mkdtemp(join(tmpdir(), "arforge-browser-workbench-desktop-"))
+  const workspace = join(scratch, "workspace")
+  const profile = join(scratch, "profile")
+  Object.assign(report, { profile, workspace })
   for (const directory of [workspace, profile]) await mkdir(directory, { recursive: true })
   // A synthetic legacy attachment history reproduces the real 2.2M-character
   // store. Keep user profiles and their actual images entirely out of this test.
@@ -188,11 +194,11 @@ try {
   const requireBuild = createRequire(import.meta.url)
   const { build } = await import(pathToFileURL(requireBuild.resolve("vite")).href)
   await build({
-    configFile: false, root: runRoot, envDir: runRoot, logLevel: "warn",
+    configFile: false, root: scratch, envDir: scratch, logLevel: "warn",
     build: {
       lib: { entry: join(desktopRoot, "src/renderer/storage-queue.ts"), name: "ArforgeStorageRegression",
         formats: ["iife"], fileName: () => "storage-regression.js" },
-      outDir: join(runRoot, "storage-module"), emptyOutDir: false, minify: false,
+      outDir: join(scratch, "storage-module"), emptyOutDir: false, minify: false,
     },
   })
   await writeFile(join(workspace, "notes.txt"), "Isolated desktop browser acceptance.\n", "utf8")
@@ -228,7 +234,7 @@ try {
     executablePath: join(desktopRoot, "node_modules/electron/dist/electron.exe"),
     args: ["--user-data-dir=" + profile, desktopRoot], cwd: workspace, timeout: 60_000,
     env: { ...env, ARFORGE_DESKTOP_ISOLATED_ACCEPTANCE: "1", ARFORGE_DATABASE_MODE: "local",
-      ARFORGE_DB: join(runRoot, "browser-workbench.db"), ARFORGE_DB_URL: "", ARFORGE_DB_ADMIN_URL: "",
+      TEMP: scratch, TMP: scratch, ARFORGE_DB: join(scratch, "browser-workbench.db"), ARFORGE_DB_URL: "", ARFORGE_DB_ADMIN_URL: "",
       ARFORGE_MULTIAGENT_DB_URL: "", ARFORGE_DISABLE_HARDWARE_ACCELERATION: "1", NODE_ENV: "production" },
   })
   processHandle = application.process()
@@ -326,8 +332,10 @@ try {
   await application.evaluate(({ BrowserWindow }, id) => {
     BrowserWindow.getAllWindows().find((win) => win.webContents.id === id)!.setContentSize(1440, 1000)
   }, ownerID)
-  await page.context().tracing.start({ screenshots: true, snapshots: true, sources: true })
-  tracing = true
+  if (keepProfile) {
+    await page.context().tracing.start({ screenshots: true, snapshots: true, sources: true })
+    tracing = true
+  }
   progress("configure-real-renderer-and-create-sessions")
   const initialization = await page.evaluate(async (directory) => {
     const api = (window as unknown as { api: {
@@ -366,7 +374,7 @@ try {
   progress("real-large-storage-compatibility")
   // DevTools evaluates the reviewed production helper for this bridge test;
   // keep the application's script CSP intact rather than adding inline script.
-  await page.evaluate(await readFile(join(runRoot, "storage-module/storage-regression.js"), "utf8"))
+  await page.evaluate(await readFile(join(scratch, "storage-module/storage-regression.js"), "utf8"))
   const storageResult = await page.evaluate(async ({ name, legacy }) => {
     type Storage = {
       getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void>
@@ -449,13 +457,17 @@ try {
   checks.push("real home rows and session tabs without document reload; real desktop renderer and preload; registered IPC/Core runtime; isolated v2 server and real sessions")
 
   progress("real-native-terminal-input-output")
+  let terminalInputFrames = ""
   let terminalOutput = ""
   const terminalDiagnostic = { connected: false, framesSent: 0, framesReceived: 0, paths: [] as string[] }
   report.terminal = terminalDiagnostic
   page.on("websocket", (socket) => {
     terminalDiagnostic.paths.push(new URL(socket.url()).pathname)
     if (!/\/api\/pty\/[^/]+\/connect/.test(socket.url())) return
-    socket.on("framesent", () => terminalDiagnostic.framesSent++)
+    socket.on("framesent", ({ payload }) => {
+      terminalDiagnostic.framesSent++
+      terminalInputFrames += typeof payload === "string" ? payload : payload.toString("utf8")
+    })
     socket.on("framereceived", ({ payload }) => {
       terminalDiagnostic.connected = true
       terminalDiagnostic.framesReceived++
@@ -471,17 +483,19 @@ try {
   await expect.poll(() => terminalDiagnostic.connected, { timeout: 15_000 }).toBe(true)
   await page.locator('[data-component="terminal"]').click({ position: { x: 30, y: 30 } })
   await expect.poll(() => terminalInput.evaluate((element) => element === document.activeElement)).toBe(true)
-  await page.keyboard.type("echo ARFORGE_NATIVE_TERMINAL_OK")
   const plainTerminal = (text: string) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-  // ConPTY can position the cursor instead of emitting CR/LF. Observe the
-  // complete input echo first, then require a new result after Enter, so an
-  // echoed command alone cannot satisfy the round-trip assertion.
-  await expect.poll(() => plainTerminal(terminalOutput).includes("echo ARFORGE_NATIVE_TERMINAL_OK"),
-    { timeout: 15_000 }).toBe(true)
-  const outputBeforeEnter = terminalOutput.length
-  await page.keyboard.press("Enter")
   try {
-    await expect.poll(() => plainTerminal(terminalOutput.slice(outputBeforeEnter)).includes("ARFORGE_NATIVE_TERMINAL_OK"),
+    // ConPTY can redraw the input one character at a time. Observe the exact
+    // keyboard bytes on the native PTY connection, then let the shell assemble
+    // a marker absent from the typed command.
+    const marker = "ARFORGE_NATIVE_TERMINAL_OK"
+    const terminalCommand = `powershell -NoProfile -Command "Write-Output ('ARFORGE_NATIVE_TERMINAL_'+'OK')"`
+    const framesBeforeTyping = terminalInputFrames.length
+    await page.keyboard.type(terminalCommand)
+    await expect.poll(() => terminalInputFrames.slice(framesBeforeTyping), { timeout: 15_000 }).toContain(terminalCommand)
+    const outputBeforeEnter = terminalOutput.length
+    await page.keyboard.press("Enter")
+    await expect.poll(() => plainTerminal(terminalOutput.slice(outputBeforeEnter)).includes(marker),
       { timeout: 15_000, message: "The real shell did not return new marker output after Enter" }).toBe(true)
   } finally {
     Object.assign(terminalDiagnostic, { outputTail: terminalOutput.slice(-3000) })
@@ -776,20 +790,29 @@ try {
   report.diagnostics = diagnostics
   if (tracing && page)
     await page.context().tracing.stop({ path: join(runRoot, "trace.zip") }).catch(() => undefined)
-  if (application)
-    await Promise.race([application.close().catch(() => undefined), sleep(8000)])
-  if (processHandle?.pid && processHandle.exitCode === null) {
-    spawnSync("taskkill", ["/PID", String(processHandle.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5000 })
-    for (let i = 0; i < 20 && processHandle.exitCode === null; i++) await sleep(100)
-  }
-  if (processHandle?.pid && processHandle.exitCode === null) {
-    report.passed = false
-    report.cleanup_error = "Owned acceptance process did not exit; profile retained"
-    failure ??= new Error(String(report.cleanup_error))
-  }
-  if (bound) {
-    fixture.closeAllConnections()
-    await new Promise<void>((done) => fixture.close(() => done()))
+  if (scratch) {
+    await finishAcceptance(scratch, [
+      async () => {
+        if (application) await Promise.race([application.close().catch(() => undefined), sleep(8000)])
+        const child = processHandle
+        if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
+        spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5000 })
+        for (let i = 0; i < 20 && child.exitCode === null && child.signalCode === null; i++) await sleep(100)
+        if (child.exitCode === null && child.signalCode === null) throw new Error("Owned acceptance process did not exit")
+      },
+      async () => {
+        if (!bound) return
+        fixture.closeAllConnections()
+        await new Promise<void>((done, fail) => fixture.close((error) => error ? fail(error) : done()))
+      },
+    ], failure).then(() => {
+      report.scratch_cleanup = keepProfile ? "retained-by-request" : "removed"
+    }).catch((error) => {
+      report.passed = false
+      report.scratch_cleanup = "failed"
+      report.cleanup_error = error instanceof AggregateError ? error.errors.map(String) : String(error)
+      failure ??= error
+    })
   }
   Object.assign(report, { stage, checks, renderer_errors: rendererErrors, api_failures: apiFailures,
     model_requests: modelRequests, app_stdout: appStdout, app_stderr: appStderr })

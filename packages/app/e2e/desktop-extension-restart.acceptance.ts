@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { finishAcceptance } from "./acceptance-profile-cleanup"
 
 const root = resolve(import.meta.dir, "../../..")
 const desktopRoot = join(root, "packages/desktop")
@@ -434,6 +435,7 @@ async function prepareFixture() {
 
 let first: Desktop | undefined
 let restarted: Desktop | undefined
+let failure: unknown
 try {
   await prepareFixture()
   first = await launchDesktop({ workspace, home, profile })
@@ -547,13 +549,9 @@ try {
     JSON.stringify(report, null, 2),
   )
   if (report.rendererErrors.length || report.failedRequests.length) throw new Error(JSON.stringify(report, null, 2))
+} catch (error) {
+  failure = error
+  throw error
 } finally {
-  try {
-    if (first) await stopDesktop(first)
-    if (restarted) await stopDesktop(restarted)
-  } finally {
-    if (globalThis.process.env.ARFORGE_KEEP_ACCEPTANCE_PROFILE === "1")
-      console.log(`extension restart profile retained: ${temp}`)
-    else await rm(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-  }
+  await finishAcceptance(temp, [() => first && stopDesktop(first), () => restarted && stopDesktop(restarted)], failure)
 }

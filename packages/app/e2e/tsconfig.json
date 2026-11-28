@@ -3,10 +3,13 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": "..",
+    "allowImportingTsExtensions": true,
     "types": ["node", "bun"]
   },
   "include": [
     "./*.acceptance.ts",
+    "./acceptance-profile-cleanup.ts",
+    "./acceptance-profile-cleanup.test.ts",
     "./desktop-runtime-insight-seed.ts",
     "./performance/playwright*.ts",
     "./performance/unit/playwright-browser.test.ts",

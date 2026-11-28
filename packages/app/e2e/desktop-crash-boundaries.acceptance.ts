@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process"
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http"
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { createServer as createHttpServer } from "node:http"
+import { mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { loadProductEnv } from "@arforge-ai/core/config/product-env"
+import { finishAcceptance, ownAcceptanceChild, stopAcceptanceChild } from "./acceptance-profile-cleanup"
 
 const root = resolve(import.meta.dir, "../../..")
 const unpacked = join(root, "packages/desktop/dist/win-unpacked")
@@ -113,7 +114,7 @@ async function launchDesktop(input: {
   backend?: AcceptanceBackend
   testCrashBoundary?: "authorized-before-spawn" | "effect-before-observation"
   testMutationBoundary?: "before-settlement"
-}): Promise<Desktop> {
+}, shutdown: Array<() => Promise<void>>): Promise<Desktop> {
   const backend = input.backend ?? acceptanceBackend
   const debugPort = await availablePort()
   let appStdout = ""
@@ -144,6 +145,8 @@ async function launchDesktop(input: {
   })
   appProcess.stdout?.on("data", (chunk) => (appStdout += String(chunk)))
   appProcess.stderr?.on("data", (chunk) => (appStderr += String(chunk)))
+  let connection: CdpClient | undefined
+  await ownAcceptanceChild(appProcess, shutdown, () => connection?.close())
 
   const deadline = Date.now() + 120_000
   let endpoint = ""
@@ -192,6 +195,7 @@ async function launchDesktop(input: {
       if (!(error === "net::ERR_ABORTED" && url.includes("/session"))) failedRequests.push(`${url}: ${error}`)
     }
   })
+  connection = cdp
 
   let targetID = ""
   while (!targetID && Date.now() < deadline) {
@@ -238,25 +242,7 @@ async function launchDesktop(input: {
 
 async function stopDesktop(desktop: Desktop) {
   desktop.cdp.close()
-  if (desktop.process.exitCode === null) desktop.process.kill()
-  await Promise.race([
-    new Promise<void>((done) => desktop.process.once("exit", () => done())),
-    sleep(15_000).then(() => {
-      throw new Error(`desktop process ${desktop.process.pid} did not exit after forced termination`)
-    }),
-  ])
-}
-
-async function stopProcess(child: ChildProcess, label: string) {
-  if (child.exitCode !== null) return
-  const exited = new Promise<void>((done) => child.once("exit", () => done()))
-  child.kill()
-  await Promise.race([
-    exited,
-    sleep(15_000).then(() => {
-      throw new Error(`${label} process ${child.pid} did not exit after forced termination`)
-    }),
-  ])
+  await stopAcceptanceChild(desktop.process)
 }
 
 type DurableRun = { runID: string; sessionID: string; status: string }
@@ -520,18 +506,18 @@ async function runScenario(
   const workspace = join(temp, "workspace")
   const profile = join(temp, "electron-profile")
   const toolTarget = join(workspace, "boundary-marker.txt")
-  await Promise.all([
-    mkdir(home, { recursive: true }),
-    mkdir(workspace, { recursive: true }),
-    mkdir(profile, { recursive: true }),
-  ])
   let llm: Awaited<ReturnType<typeof createFakeLLM>> | undefined
   let first: Desktop | undefined
   let recovered: Desktop | undefined
   let boundarySeed: ChildProcess | undefined
   let boundarySeedStdout = ""
   let boundarySeedStderr = ""
+  let failure: unknown
+  const shutdown: Array<() => Promise<void>> = []
   try {
+    await mkdir(home, { recursive: true })
+    await mkdir(workspace, { recursive: true })
+    await mkdir(profile, { recursive: true })
     const marker = `step-2-12-${mode}`
     let toolPath = toolTarget
     let outsideTarget = ""
@@ -557,7 +543,7 @@ async function runScenario(
         : mode === "mutation-before-settlement"
           ? { testMutationBoundary: "before-settlement" as const }
           : {}),
-    })
+    }, shutdown)
 
     if (String(mode) === "mutation-before-settlement") {
       await writeFile(toolTarget, "desktop-runtime-insight-preimage\n", "utf8")
@@ -585,8 +571,9 @@ async function runScenario(
       )
       boundarySeed.stdout?.on("data", (chunk) => (boundarySeedStdout += String(chunk)))
       boundarySeed.stderr?.on("data", (chunk) => (boundarySeedStderr += String(chunk)))
+      await ownAcceptanceChild(boundarySeed, shutdown)
       const before = await waitFor("mutation-before-settlement boundary", 90_000, async () => {
-        if (boundarySeed?.exitCode !== null)
+        if (boundarySeed && (boundarySeed.exitCode !== null || boundarySeed.signalCode !== null))
           throw new Error(
             `mature mutation boundary seed exited early (code=${boundarySeed?.exitCode})\nstdout:\n${boundarySeedStdout}\nstderr:\n${boundarySeedStderr}`,
           )
@@ -597,12 +584,12 @@ async function runScenario(
         const parsed = JSON.parse(ready) as { actionID?: string }
         return typeof parsed.actionID === "string" ? { actionID: parsed.actionID } : undefined
       })
-      await stopProcess(boundarySeed, "mature mutation boundary seed")
+      await stopAcceptanceChild(boundarySeed)
       boundarySeed = undefined
       await stopDesktop(first)
       first = undefined
       await sleep(35_000)
-      recovered = await launchDesktop({ workspace, home, profile, databasePath, leaseTtlMs: 3_000 })
+      recovered = await launchDesktop({ workspace, home, profile, databasePath, leaseTtlMs: 3_000 }, shutdown)
       const result = await waitFor("mutation-before-settlement recovery block", 90_000, async () => {
         const current = await snapshot(recovered!.origin, workspace)
         const action = current.durableActions.find((item) => item.actionID === before.actionID)
@@ -755,7 +742,7 @@ async function runScenario(
       await stopDesktop(first)
       first = undefined
       await sleep(4_000)
-      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 })
+      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 }, shutdown)
       const recoveredRequest = await waitFor("pending approval re-presented after restart", 90_000, async () => {
         const requests = await sessionPermissions(recovered!.origin, sessionID)
         return requests[0]
@@ -789,7 +776,7 @@ async function runScenario(
       await stopDesktop(first)
       first = undefined
       await sleep(4_000)
-      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 })
+      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 }, shutdown)
       const result = await waitFor("authorized-before-spawn recovery", 90_000, async () => {
         const current = await snapshot(recovered!.origin, workspace)
         const run = current.durableRuns.find((item) => item.sessionID === sessionID)
@@ -819,7 +806,7 @@ async function runScenario(
       await stopDesktop(first)
       first = undefined
       await sleep(4_000)
-      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 })
+      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 }, shutdown)
       const result = await waitFor("effect-before-observation recovery block", 90_000, async () => {
         const current = await snapshot(recovered!.origin, workspace)
         const run = current.durableRuns.find((item) => item.sessionID === sessionID)
@@ -854,7 +841,7 @@ async function runScenario(
       await stopDesktop(first!)
       first = undefined
       await sleep(4_000)
-      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 })
+      recovered = await launchDesktop({ workspace, home, profile, leaseTtlMs: 3_000 }, shutdown)
       const result = await waitFor("mutation-before-settlement recovery block", 90_000, async () => {
         const current = await snapshot(recovered!.origin, workspace)
         const run = current.durableRuns.find((item) => item.sessionID === sessionID)
@@ -998,13 +985,19 @@ async function runScenario(
       rejection: result.actions.length === 0 ? "preflight-static-path" : "durable-action",
       recovered: false,
     }
+  } catch (error) {
+    failure = error
+    throw error
   } finally {
-    if (boundarySeed) await stopProcess(boundarySeed, "mature mutation boundary seed").catch(() => undefined)
-    if (first) await stopDesktop(first).catch(() => undefined)
-    if (recovered) await stopDesktop(recovered).catch(() => undefined)
-    if (llm?.server) await new Promise<void>((done) => (llm!.server as HttpServer).close(() => done()))
-    if (process.env.ARFORGE_KEEP_ACCEPTANCE_PROFILE === "1") console.log(`boundary profile retained: ${temp}`)
-    else await rm(temp, { recursive: true, force: true }).catch(() => undefined)
+    await finishAcceptance(temp, [
+      ...shutdown,
+      async () => {
+        const server = llm?.server
+        if (!server) return
+        server.closeAllConnections()
+        await new Promise<void>((done) => server.close(() => done()))
+      },
+    ], failure)
   }
 }
 

@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { validatePythonDependenciesLedger, writePythonDependenciesLedger } from "./arforge-python-dependencies-ledger"
 
 const ledgerPath = "docs/evidence/implementation/legacy-python-dependencies.json"
 
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-python-dependencies-"))
+async function fixture(root: string) {
   await mkdir(path.join(root, "scripts"), { recursive: true })
   await mkdir(path.join(root, "packages/desktop/resources/agent-python-dist"), { recursive: true })
   await mkdir(path.join(root, ".venv/Scripts"), { recursive: true })
@@ -46,7 +45,8 @@ async function fixture() {
 }
 
 test("generator records dependency, launch and artifact footprints without executing them", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   const generated = await writePythonDependenciesLedger(root)
   expect(generated.scanned_file_count).toBeGreaterThan(0)
   expect(generated.dependency_leaf_count).toBeGreaterThan(0)
@@ -57,7 +57,8 @@ test("generator records dependency, launch and artifact footprints without execu
 })
 
 test("dependency source drift is rejected", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonDependenciesLedger(root)
   await writeFile(path.join(root, "scripts/run.ps1"), "python -m changed\n")
   const report = await validatePythonDependenciesLedger(root)
@@ -66,7 +67,8 @@ test("dependency source drift is rejected", async () => {
 })
 
 test("directory footprint detects same-size replacement through tree digest", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonDependenciesLedger(root)
   await writeFile(path.join(root, "packages/desktop/resources/agent-python-dist/marker.txt"), "content\n")
   const report = await validatePythonDependenciesLedger(root)
@@ -75,7 +77,8 @@ test("directory footprint detects same-size replacement through tree digest", as
 })
 
 test("tampered artifact and attestation are rejected", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writePythonDependenciesLedger(root)
   const artifact = JSON.parse(await readFile(path.join(root, ledgerPath), "utf8")) as {
     dependency_leaves: Array<Record<string, unknown>>
@@ -88,7 +91,8 @@ test("tampered artifact and attestation are rejected", async () => {
 })
 
 test("volatile Playwright test outputs are excluded from the dependency source ledger", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await mkdir(path.join(root, "packages/app/e2e/test-results/performance/traces/resources"), { recursive: true })
   await mkdir(path.join(root, "packages/app/e2e/playwright-report/performance/data"), { recursive: true })
   await writeFile(

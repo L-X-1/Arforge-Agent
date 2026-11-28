@@ -1,17 +1,17 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { createServer, type Server } from "node:http"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { app, BrowserWindow, session } from "electron"
 import { createWorkbenchBrowserWindow } from "../src/main/browser-window"
+import { browserSmokeProfile } from "./browser-smoke-profile"
 import { waitForSmokeEvent } from "./browser-smoke-wait"
 
-// Build this harness with electron external, then run it with the installed Electron binary.
-// It never starts the Arforge app, sidecar or a live user profile.
+// Run with `bun packages/desktop/scripts/run-browser-smoke.ts workbench`.
+const profile = browserSmokeProfile()
 const output = resolve(process.env.ARFORGE_BROWSER_SMOKE_OUTPUT ?? "../../artifacts")
 mkdirSync(output, { recursive: true })
-const profile = mkdtempSync(join(output, "browser-workbench-profile-"))
 app.setPath("userData", profile)
 app.disableHardwareAcceleration()
 const startedAt = Date.now()

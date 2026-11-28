@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { tmpdir } from "../packages/core/test/fixture/tmpdir"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { canonicalJson } from "./arforge-governance"
@@ -9,8 +9,7 @@ import { validatePythonLedgers, writeLedgers } from "./arforge-python-ledger"
 const capabilitiesPath = "docs/evidence/implementation/legacy-python-capabilities.json"
 const filesPath = "docs/evidence/implementation/legacy-python-files.json"
 
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-python-ledger-"))
+async function fixture(root: string) {
   await mkdir(path.join(root, "arforge"), { recursive: true })
   await mkdir(path.join(root, "docs/evidence/implementation"), { recursive: true })
   await writeFile(
@@ -35,7 +34,8 @@ async function fixture() {
 }
 
 test("generator creates a complete open ledger and validator accepts it", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   const generated = await writeLedgers(root)
   expect(generated.python_file_count).toBe(2)
   expect(generated.capability_leaf_count).toBe(3)
@@ -45,7 +45,8 @@ test("generator creates a complete open ledger and validator accepts it", async 
 })
 
 test("source drift is rejected until the ledger is regenerated", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writeLedgers(root)
   await writeFile(path.join(root, "arforge/session.py"), "def changed():\n    return False\n")
   const report = await validatePythonLedgers(root)
@@ -54,7 +55,8 @@ test("source drift is rejected until the ledger is regenerated", async () => {
 })
 
 test("tampered leaf projection is rejected", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writeLedgers(root)
   const artifact = JSON.parse(await readFile(path.join(root, capabilitiesPath), "utf8")) as {
     capabilities: Array<Record<string, unknown>>
@@ -67,7 +69,8 @@ test("tampered leaf projection is rejected", async () => {
 })
 
 test("file projection remains derived from leaf ids", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await writeLedgers(root)
   const artifact = JSON.parse(await readFile(path.join(root, filesPath), "utf8")) as {
     files: Array<Record<string, unknown>>
@@ -83,7 +86,8 @@ test("file projection remains derived from leaf ids", async () => {
 })
 
 test("reverse consumer evidence resolves imported package members", async () => {
-  const root = await fixture()
+  await using temp = await tmpdir()
+  const root = await fixture(temp.path)
   await mkdir(path.join(root, "arforge/tools"), { recursive: true })
   await writeFile(path.join(root, "arforge/tools/__init__.py"), "")
   await writeFile(path.join(root, "arforge/tools/lsp_tools.py"), "def language_service_status():\n    return {}\n")
