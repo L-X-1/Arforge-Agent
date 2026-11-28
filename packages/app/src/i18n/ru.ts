@@ -1,4 +1,7 @@
+import { dict as en } from "./en"
+
 export const dict = {
+  ...en,
   "command.category.suggested": "Предложено",
   "command.category.view": "Просмотр",
   "command.category.project": "Проект",
@@ -105,7 +108,6 @@ export const dict = {
   "dialog.provider.group.popular": "Популярные",
   "dialog.provider.group.other": "Другие",
   "dialog.provider.tag.recommended": "Рекомендуемые",
-  "dialog.provider.arforge.note": "Отобранные модели, включая Claude, GPT, Gemini и другие",
   "dialog.provider.arforge.tagline": "Надежные оптимизированные модели",
   "dialog.provider.arforgeGo.tagline": "Доступная подписка для всех",
   "dialog.provider.anthropic.note": "Прямой доступ к моделям Claude, включая Pro и Max",
@@ -138,13 +140,6 @@ export const dict = {
   "provider.connect.apiKey.label": "{{provider}} API ключ",
   "provider.connect.apiKey.placeholder": "API ключ",
   "provider.connect.apiKey.required": "API ключ обязателен",
-  "provider.connect.arforgeZen.line1":
-    "Arforge Zen даёт вам доступ к отобранным надёжным оптимизированным моделям для агентов программирования.",
-  "provider.connect.arforgeZen.line2":
-    "С одним API ключом вы получите доступ к таким моделям как Claude, GPT, Gemini, GLM и другим.",
-  "provider.connect.arforgeZen.visit.prefix": "Посетите ",
-  "provider.connect.arforgeZen.visit.link": "Unavailable",
-  "provider.connect.arforgeZen.visit.suffix": " чтобы получить ваш API ключ.",
   "provider.connect.oauth.code.visit.prefix": "Посетите ",
   "provider.connect.oauth.code.visit.link": "эту ссылку",
   "provider.connect.oauth.code.visit.suffix":
@@ -318,6 +313,8 @@ export const dict = {
   "mcp.status.connected": "подключено",
   "mcp.status.failed": "ошибка",
   "mcp.status.needs_auth": "требуется авторизация",
+  "mcp.status.needs_client_registration": "требуется регистрация клиента",
+  "mcp.status.needs_approval": "требуется подтверждение",
   "mcp.auth.clickToAuthenticate": "Нажмите, чтобы авторизоваться",
   "mcp.status.disabled": "отключено",
 
@@ -611,8 +608,6 @@ export const dict = {
   "home.sessions.group.today": "Сегодня",
   "home.sessions.group.yesterday": "Вчера",
   "home.sessions.group.older": "Ранее",
-  "home.providerTip":
-    "Подключитесь к более чем 75 провайдерам, чтобы использовать другие модели, включая Claude, GPT, Gemini и другие",
 
   "session.tab.session": "Сессия",
   "session.tab.review": "Обзор",
@@ -1310,7 +1305,7 @@ export const dict = {
   "controlCenter.m174": "Восстановить",
   "controlCenter.m175": "Постоянная история запусков",
   "controlCenter.m176":
-    "Считайте артефакты транзакций, трассировки и сообщений Python Core через общий типизированный Server API. Отчеты доступны только для чтения и принадлежат одному постоянному источнику.",
+    "Считайте артефакты транзакций, трассировки и сообщений Arforge Core через общий типизированный Server API. Отчеты доступны только для чтения и принадлежат одному постоянному источнику.",
   "controlCenter.m177": "Лимит",
   "controlCenter.m178": "Обновить",
   "controlCenter.m179": "файлы ·",
@@ -1364,6 +1359,44 @@ export const dict = {
   "controlCenter.m222": "Неизвестная ошибка глубокой диагностики",
   "controlCenter.m223": "Управляемая эволюция",
   "controlCenter.m225": "Runtime Insight",
-  "controlCenter.m226": "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
-  "controlCenter.m224": "Проверяйте кандидаты политик, предложенные на основе данных обучения, и управляйте изменениями возможностей с помощью изолированной оценки, одобрения человеком, поэтапного развёртывания и отката.",
+  "controlCenter.m226":
+    "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
+  "controlCenter.m224":
+    "Проверяйте кандидаты политик, предложенные на основе данных обучения, и управляйте изменениями возможностей с помощью изолированной оценки, одобрения человеком, поэтапного развёртывания и отката.",
+  "controlCenter.m227": "Personal Workspace",
+  "controlCenter.m228": "Unified safe view of Project, Location, Session, Task, Run, and background jobs.",
+  "controlCenter.m229": "Security",
+  "controlCenter.m230": "Signature",
+  "controlCenter.m231": "Permissions",
+  "controlCenter.m232": "Egress",
+  "controlCenter.m233": "Secrets",
+  "controlCenter.m234": "Compatibility",
+  "controlCenter.m235": "Security findings",
+  "controlCenter.m236": "Plugin changes create a durable ControlRun and require fresh human approval.",
+  "controlCenter.m237": "Plugin candidate is blocked by the security contract.",
+  "controlCenter.m239": "Файл резервной копии",
+  "controlCenter.m240": "Проверка SHA-256",
+  "controlCenter.m241": "Проверка каталога архива",
+  "controlCenter.m242": "присутствует",
+  "controlCenter.m243": "отсутствует",
+  "controlCenter.m244": "не читается",
+  "controlCenter.m245": "проверено",
+  "controlCenter.m246": "несовпадение",
+  "controlCenter.m247": "не проверено",
+  "controlCenter.m248": "записано",
+  "controlCenter.m249": "не записано",
+  "controlCenter.m250": "Тренировка восстановления проверена",
+  "controlCenter.m251": "Тренировка восстановления не удалась",
+  "controlCenter.m252": "Тренировки восстановления ещё нет",
+  "controlCenter.m253": "Не привязано к текущей резервной копии",
+  "controlCenter.m254": "Плановые задачи резервного копирования Windows",
+  "controlCenter.m255": "Последний запуск",
+  "controlCenter.m256": "Код выхода",
+  "controlCenter.m257": "успешно",
+  "controlCenter.m258": "сбой",
+  "controlCenter.m259": "выполняется",
+  "controlCenter.m260": "не запускалась",
+  "controlCenter.m261": "отключена",
+  "controlCenter.m262": "Статус плановой задачи неизвестен",
+  "controlCenter.m263": "Исторический отчёт о тренировке восстановления (текущий архив не проверен)",
 }

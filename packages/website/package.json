@@ -12,13 +12,13 @@
     "test": "bun test ./src"
   },
   "dependencies": {
-    "@astrojs/sitemap": "latest",
-    "@astrojs/solid-js": "latest",
-    "astro": "latest",
+    "@astrojs/sitemap": "3.7.4",
+    "@astrojs/solid-js": "7.0.2",
+    "astro": "7.3.3",
     "solid-js": "catalog:"
   },
   "devDependencies": {
-    "@astrojs/check": "latest",
+    "@astrojs/check": "0.9.10",
     "@types/bun": "catalog:",
     "typescript": "catalog:"
   }

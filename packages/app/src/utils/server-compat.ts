@@ -1,6 +1,8 @@
 import type { ServerApi } from "./server"
 import type { ServerProtocol } from "./server-protocol"
+import { ServerScope } from "./server-scope"
 import type { AgentPartInput, FilePartInput, ArforgeClient, Session, TextPartInput } from "@arforge-ai/sdk/v2/client"
+import type { SessionOrganization } from "@arforge-ai/schema/session-organization"
 import type {
   Project,
   ProjectCurrent,
@@ -8,7 +10,6 @@ import type {
   SessionCommandInput,
   SessionCommandOutput,
   SessionCompactInput,
-  SessionCompactOutput,
   SessionInfo,
   SessionPromptInput,
   SessionPromptOutput,
@@ -18,26 +19,36 @@ import type {
 
 type LegacyClient = ArforgeClient
 type LegacyFor = (directory?: string) => LegacyClient
+export type ReplyRewindCondition = typeof SessionOrganization.AfterRewind.Encoded
+type CompatiblePrompt = SessionPromptInput & LegacyPrompt & { afterRewind?: ReplyRewindCondition }
 type CompatibleSessionApi = Omit<
   SessionApi,
-  "prompt" | "command" | "shell" | "compact" | "rename" | "archive" | "remove"
+  "prompt" | "command" | "shell" | "compact" | "rename" | "fork" | "archive" | "remove"
 > & {
-  prompt: (input: SessionPromptInput & LegacyPrompt) => Promise<SessionPromptOutput>
+  prompt: (input: CompatiblePrompt) => Promise<SessionPromptOutput>
   command: (input: SessionCommandInput) => Promise<SessionCommandOutput>
-  shell: (input: SessionShellInput & LegacyPrompt) => Promise<SessionShellOutput>
-  compact: (input: SessionCompactInput & { model?: LegacyPrompt["model"] }) => Promise<SessionCompactOutput>
-  rename: (input: Parameters<SessionApi["rename"]>[0] & LegacyLocation) => ReturnType<SessionApi["rename"]>
+  shell: (input: DirectShellInput & LegacyPrompt) => Promise<SessionShellOutput>
+  compact: (input: SessionCompactInput & { model?: LegacyPrompt["model"] & { variant?: string }; expectedContext?: string; expectedDirectory?: string; requestID?: string }) => Promise<void>
+  rename: (input: Parameters<ServerApi["session"]["rename"]>[0] & LegacyLocation) => ReturnType<ServerApi["session"]["rename"]>
+  fork: ServerApi["session"]["fork"]
   archive: (input: Parameters<SessionApi["archive"]>[0] & LegacyLocation) => ReturnType<SessionApi["archive"]>
   remove: (input: Parameters<SessionApi["remove"]>[0] & LegacyLocation) => ReturnType<SessionApi["remove"]>
 }
 type CompatiblePermissionApi = Omit<ServerApi["permission"], "reply"> & {
   reply: (
     input: Parameters<ServerApi["permission"]["reply"]>[0] & { location?: { directory?: string } },
+    options?: Parameters<ServerApi["permission"]["reply"]>[1],
   ) => ReturnType<ServerApi["permission"]["reply"]>
 }
-export type CompatibleApi = Omit<ServerApi, "session" | "permission"> & {
+type ProjectUpdate = ServerApi["project"]["update"]
+type ProjectUpdateInput = Parameters<ProjectUpdate>[0] & { directory?: string }
+type CompatibleProjectApi = Omit<ServerApi["project"], "update"> & {
+  update: (input: ProjectUpdateInput, options?: Parameters<ProjectUpdate>[1]) => ReturnType<ProjectUpdate>
+}
+export type CompatibleApi = Omit<ServerApi, "session" | "permission" | "project"> & {
   readonly session: CompatibleSessionApi
   readonly permission: CompatiblePermissionApi
+  readonly project: CompatibleProjectApi
 }
 type LegacyPrompt = {
   agent?: string
@@ -46,12 +57,17 @@ type LegacyPrompt = {
   variant?: string
   legacyParts?: (TextPartInput | FilePartInput | AgentPartInput)[]
 }
+// The checked-in desktop vendor client may predate the current server's
+// stable direct-Shell identity field. Preserve it at this compatibility
+// boundary instead of dropping it during V1 translation.
+type DirectShellInput = SessionShellInput & { readonly messageID?: string }
 type LegacyLocation = { directory?: string }
 type CompatibleInput = {
   protocol: Promise<ServerProtocol>
   current: ServerApi
   legacy: LegacyFor
   directory?: string
+  scope?: ServerScope
 }
 
 function mime(uri: string) {
@@ -86,10 +102,24 @@ function sessionInfo(session: Session): SessionInfo {
 
 export function createCompatibleApi(input: CompatibleInput): CompatibleApi {
   const v1 = createV1Api(input)
-  return lazyApi(
-    input.protocol.then((protocol) => (protocol === "v1" ? v1 : input.current)),
-    input.current,
-  )
+  const current: CompatibleApi = {
+    ...input.current,
+    // The bundled server keeps archive and removal on its scoped compatibility routes.
+    session:
+      input.scope === ServerScope.local
+        ? { ...input.current.session, archive: v1.session.archive, remove: v1.session.remove }
+        : input.current.session,
+    project: {
+      ...input.current.project,
+      update: ({ directory, ...value }, options) => {
+        if (!directory) return input.current.project.update(value, options)
+        const headers = new Headers(options?.headers)
+        headers.set("x-arforge-directory", encodeURIComponent(directory))
+        return input.current.project.update(value, { ...options, headers })
+      },
+    },
+  }
+  return lazyApi(input.protocol.then((protocol) => (protocol === "v1" ? v1 : current)), current)
 }
 
 function lazyApi<T extends object>(implementation: Promise<T>, shape: T): T {
@@ -191,14 +221,18 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
         await legacy(value).session.delete(value)
       },
       async fork(value: Parameters<ServerApi["session"]["fork"]>[0]) {
-        const result = await legacy().session.fork(value)
+        const result = await legacy().session.fork({ sessionID: value.sessionID, messageID: value.messageID })
         if (!result.data) throw new Error("Failed to fork session")
         return sessionInfo(result.data)
       },
-      async interrupt(value: Parameters<ServerApi["session"]["interrupt"]>[0]) {
-        await legacy().session.abort(value)
+      async interrupt(
+        value: Parameters<ServerApi["session"]["interrupt"]>[0],
+        options?: Parameters<ServerApi["session"]["interrupt"]>[1],
+      ) {
+        await legacy().session.abort(value, { signal: options?.signal })
       },
-      async prompt(value: SessionPromptInput & LegacyPrompt) {
+      async prompt(value: CompatiblePrompt) {
+        if (value.afterRewind) throw new Error("This connection cannot validate a rewind continuation.")
         await legacy().session.promptAsync({
           sessionID: value.sessionID,
           messageID: value.id ?? undefined,
@@ -266,9 +300,10 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
           delivery: value.delivery ?? "steer",
         }
       },
-      async shell(value: SessionShellInput & LegacyPrompt) {
+      async shell(value: DirectShellInput & LegacyPrompt) {
         await legacy().session.shell({
           sessionID: value.sessionID,
+          messageID: value.messageID,
           command: value.command,
           agent: value.agent,
           model: value.model,
@@ -281,13 +316,6 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
           providerID: value.model.providerID,
           modelID: value.model.modelID,
         })
-        return {
-          admittedSeq: 0,
-          id: value.id ?? "",
-          sessionID: value.sessionID,
-          timeCreated: Date.now(),
-          type: "compaction",
-        }
       },
       revert: {
         stage: async (value: Parameters<ServerApi["session"]["revert"]["stage"]>[0]) => {
@@ -310,11 +338,12 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
         if (!result.data) throw new Error("Project not found")
         return { id: result.data.id, directory: result.data.worktree } satisfies ProjectCurrent
       },
-      async update(value: Parameters<ServerApi["project"]["update"]>[0]) {
-        const project = (await legacy().project.list()).data?.find((item) => item.id === value.projectID)
-        const result = await legacy({ directory: project?.worktree }).project.update({
+      async update({ directory, ...value }: ProjectUpdateInput) {
+        const worktree =
+          directory ?? (await legacy().project.list()).data?.find((item) => item.id === value.projectID)?.worktree
+        const result = await legacy({ directory: worktree }).project.update({
           ...value,
-          directory: project?.worktree,
+          directory: worktree,
         })
         if (!result.data) throw new Error(`Project not found: ${value.projectID}`)
         return result.data as Project
@@ -489,13 +518,15 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
     },
     permission: {
       ...input.current.permission,
-      async reply(value: Parameters<ServerApi["permission"]["reply"]>[0] & { location?: { directory?: string } }) {
-        await legacy(value.location).permission.respond({
-          sessionID: value.sessionID,
-          permissionID: value.requestID,
-          response: value.reply,
+      async reply(
+        value: Parameters<ServerApi["permission"]["reply"]>[0] & { location?: { directory?: string } },
+        options?: Parameters<ServerApi["permission"]["reply"]>[1],
+      ) {
+        await legacy(value.location).permission.reply({
+          requestID: value.requestID,
+          reply: value.reply,
           directory: directory(value.location),
-        })
+        }, { signal: options?.signal })
       },
     },
     question: {

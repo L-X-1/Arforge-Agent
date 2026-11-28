@@ -16,7 +16,11 @@ import { type ServerHealth } from "@/utils/server-health"
 import { useGlobal } from "@/context/global"
 import { useSettings } from "@/context/settings"
 import { useMcpToggle } from "@/context/mcp"
+import { useSDK } from "@/context/sdk"
 import { useServerProtocol } from "@/context/server-sdk"
+import { useControlApprovalLauncher } from "./control-approval/control-approval-center"
+import { McpQuickStatus } from "./mcp-quick-status"
+import { mcpStatusLabelKey } from "./mcp-status"
 
 const pluginEmptyMessage = (value: string, file: string): JSXElement => {
   const parts = value.split(file)
@@ -259,6 +263,8 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
   const navigate = useNavigate()
   const settings = useSettings()
   const protocol = useServerProtocol()
+  const sdk = useSDK()
+  const approval = useControlApprovalLauncher()
 
   const fail = (err: unknown) => {
     showToast({
@@ -400,6 +406,7 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
         <Tabs.Content value="mcp">
           <div class="flex flex-col px-2 pb-2">
             <div class="flex flex-col p-3 bg-background-base rounded-sm min-h-14">
+              <McpQuickStatus toggle={toggleMcp} />
               <Show
                 when={mcpNames().length > 0}
                 fallback={
@@ -410,15 +417,32 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
                   {(name) => {
                     const status = () => mcpStatus(name)
                     const enabled = () => status() === "connected"
+                    const needsApproval = () => status() === "needs_approval"
+                    const approvalReason = () => {
+                      const mcp = sync().data.mcp?.[name]
+                      return mcp?.status === "needs_approval" ? mcp.reason : undefined
+                    }
+                    const statusLabel = () => {
+                      const key = mcpStatusLabelKey(status())
+                      if (!key || status() === "connected" || status() === "disabled" || status() === "needs_auth") {
+                        return
+                      }
+                      return language.t(key)
+                    }
                     return (
                       <button
                         type="button"
                         class="flex items-center gap-2 w-full min-h-8 pl-3 pr-2 py-1 rounded-md hover:bg-surface-raised-base-hover transition-colors text-left"
                         onClick={() => {
-                          if (toggleMcp.isPending) return
+                          if (needsApproval()) {
+                            approval.registerLocation(sdk().directory, sdk().scope)
+                            approval.open()
+                            return
+                          }
+                          if (toggleMcp.blocked) return
                           toggleMcp.mutate(name)
                         }}
-                        disabled={toggleMcp.isPending && toggleMcp.variables === name}
+                        disabled={!needsApproval() && (status() === "pending" || toggleMcp.blocked)}
                       >
                         <div
                           classList={{
@@ -427,7 +451,9 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
                             "bg-icon-critical-base": status() === "failed",
                             "bg-border-weak-base": status() === "disabled",
                             "bg-icon-warning-base":
-                              status() === "needs_auth" || status() === "needs_client_registration",
+                              status() === "needs_auth" ||
+                              status() === "needs_client_registration" ||
+                              status() === "needs_approval",
                           }}
                         />
                         <span class="flex flex-col min-w-0 flex-1">
@@ -439,17 +465,32 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
                               {language.t("mcp.auth.clickToAuthenticate")}
                             </span>
                           </Show>
+                          <Show when={statusLabel()}>
+                            <span class="text-11-regular text-text-weaker truncate">{statusLabel()}</span>
+                          </Show>
+                          <Show when={approvalReason()}>
+                            <span class="text-11-regular text-text-weaker truncate">{approvalReason()}</span>
+                          </Show>
                         </span>
-                        <div onClick={(event) => event.stopPropagation()}>
-                          <Switch
-                            checked={enabled()}
-                            disabled={toggleMcp.isPending && toggleMcp.variables === name}
-                            onChange={() => {
-                              if (toggleMcp.isPending) return
-                              toggleMcp.mutate(name)
-                            }}
-                          />
-                        </div>
+                        <Show
+                          when={needsApproval()}
+                          fallback={
+                            <div onClick={(event) => event.stopPropagation()}>
+                              <Switch
+                                checked={enabled()}
+                                disabled={status() === "pending" || toggleMcp.blocked}
+                                onChange={() => {
+                                  if (toggleMcp.blocked) return
+                                  toggleMcp.mutate(name)
+                                }}
+                              />
+                            </div>
+                          }
+                        >
+                          <span class="shrink-0 text-11-regular text-text-interactive-base">
+                            {language.t("mcp.approval.review")}
+                          </span>
+                        </Show>
                       </button>
                     )
                   }}

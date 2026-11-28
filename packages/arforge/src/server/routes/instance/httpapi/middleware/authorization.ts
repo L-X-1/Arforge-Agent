@@ -9,14 +9,34 @@ import { UserAuth } from "@arforge-ai/server/user-auth"
 import { IdentityContext } from "@arforge-ai/server/identity-context"
 import { Database } from "@arforge-ai/core/database/database"
 import { Option } from "effect"
+import { HttpControlSubject } from "@/control-plane/http-control-subject"
 export {
   Authorization as ServerAuthorization,
   authorizationLayer as serverAuthorizationLayer,
 } from "@arforge-ai/server/middleware/authorization"
 
-const AUTH_TOKEN_QUERY = "auth_token"
 const UNAUTHORIZED = 401
-const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
+
+/**
+ * Private mode is one server-owned security principal. It is intentionally
+ * stable across password/session rotation and is never derived from a browser
+ * header or payload. User-auth mode always replaces it with the authenticated
+ * tenant member below.
+ */
+export const LocalIdentityPrincipal: IdentityContext.Principal = Object.freeze({
+  userID: HttpControlSubject.LocalPrincipal.userID,
+  tenantID: HttpControlSubject.LocalPrincipal.tenantID,
+  email: "local-private@arforge.invalid",
+  role: "owner",
+  sessionID: "aus_local_private_server",
+})
+
+function localAuthorized<A, E, R>(effect: Effect.Effect<A, E, R>, database: Database.Interface) {
+  return database.runAsPrincipal(
+    LocalIdentityPrincipal,
+    Effect.provideService(effect, IdentityContext.Current, LocalIdentityPrincipal),
+  )
+}
 
 function sessionAuthorized(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
   return SessionAuth.requestAuthorized(
@@ -49,7 +69,7 @@ function userAuthorized<A, E, R>(
       return yield* new HttpApiError.Unauthorized({})
     const principal = yield* UserAuth.authenticate(database.db, config, request.headers.cookie)
     if (Option.isNone(principal)) return yield* new HttpApiError.Unauthorized({})
-    return yield* database.runAsPrincipal(
+    return yield* Database.principalContext(
       principal.value,
       Effect.provideService(effect, IdentityContext.Current, principal.value),
     )
@@ -75,7 +95,7 @@ function userAuthorizedRaw<A, E, R>(
       return HttpServerResponse.empty({ status: UNAUTHORIZED })
     const principal = yield* UserAuth.authenticate(database.db, config, request.headers.cookie)
     if (Option.isNone(principal)) return HttpServerResponse.empty({ status: UNAUTHORIZED })
-    return yield* database.runAsPrincipal(
+    return yield* Database.principalContext(
       principal.value,
       Effect.provideService(effect, IdentityContext.Current, principal.value),
     )
@@ -110,12 +130,16 @@ function validateCredential<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   credential: ServerAuth.DecodedCredentials,
   config: ServerAuth.Info,
+  url: URL,
+  request: HttpServerRequest.HttpServerRequest,
 ) {
   return Effect.gen(function* () {
     if (!ServerAuth.required(config)) return yield* effect
     if (!ServerAuth.authorized(credential, config)) {
       yield* HttpEffect.appendPreResponseHandler((_request, response) =>
-        Effect.succeed(HttpServerResponse.setHeader(response, "www-authenticate", WWW_AUTHENTICATE)),
+        Effect.succeed(
+          HttpServerResponse.setHeaders(response, SessionAuth.basicChallengeHeaders(url, request.headers)),
+        ),
       )
       return yield* new HttpApiError.Unauthorized({})
     }
@@ -139,12 +163,8 @@ function decodeCredential(input: string) {
   )
 }
 
-function credentialFromRequest(request: HttpServerRequest.HttpServerRequest) {
-  return credentialFromURL(new URL(request.url, "http://localhost"), request)
-}
-
 function credentialFromURL(url: URL, request: HttpServerRequest.HttpServerRequest) {
-  const token = url.searchParams.get(AUTH_TOKEN_QUERY)
+  const token = url.searchParams.get(SessionAuth.AUTH_TOKEN_QUERY)
   if (token) return decodeCredential(token)
   const match = /^Basic\s+(.+)$/i.exec(request.headers.authorization ?? "")
   if (match) return decodeCredential(match[1])
@@ -155,13 +175,15 @@ function validateRawCredential<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   credential: ServerAuth.DecodedCredentials,
   config: ServerAuth.Info,
+  url: URL,
+  request: HttpServerRequest.HttpServerRequest,
 ) {
   if (!ServerAuth.required(config)) return effect
   if (!ServerAuth.authorized(credential, config))
     return Effect.succeed(
       HttpServerResponse.empty({
         status: UNAUTHORIZED,
-        headers: { "www-authenticate": WWW_AUTHENTICATE },
+        headers: SessionAuth.basicChallengeHeaders(url, request.headers),
       }),
     )
   return effect
@@ -181,16 +203,18 @@ export const authorizationRouterMiddleware = HttpRouter.middleware()(
           return yield* userAuthorizedRaw(effect, request, userConfig, database)
         })
     }
-    if (!ServerAuth.required(config)) return (effect) => effect
+    if (!ServerAuth.required(config)) return (effect) => localAuthorized(effect, database)
 
     return (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
         const url = new URL(request.url, "http://localhost")
         if (isPublicUIPath(request.method, url.pathname)) return yield* effect
-        if (sessionAuthorized(request, config)) return yield* effect
+        if (sessionAuthorized(request, config)) return yield* localAuthorized(effect, database)
         return yield* credentialFromURL(url, request).pipe(
-          Effect.flatMap((credential) => validateRawCredential(effect, credential, config)),
+          Effect.flatMap((credential) =>
+            validateRawCredential(localAuthorized(effect, database), credential, config, url, request),
+          ),
         )
       })
   }),
@@ -210,13 +234,16 @@ export const authorizationLayer = Layer.effect(
         }),
       )
     }
-    if (!ServerAuth.required(config)) return Authorization.of((effect) => effect)
+    if (!ServerAuth.required(config)) return Authorization.of((effect) => localAuthorized(effect, database))
     return Authorization.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
-        if (sessionAuthorized(request, config)) return yield* effect
-        return yield* credentialFromRequest(request).pipe(
-          Effect.flatMap((credential) => validateCredential(effect, credential, config)),
+        if (sessionAuthorized(request, config)) return yield* localAuthorized(effect, database)
+        const url = new URL(request.url, "http://localhost")
+        return yield* credentialFromURL(url, request).pipe(
+          Effect.flatMap((credential) =>
+            validateCredential(localAuthorized(effect, database), credential, config, url, request),
+          ),
         )
       }),
     )
@@ -239,15 +266,17 @@ export const ptyConnectAuthorizationLayer = Layer.effect(
         }),
       )
     }
-    if (!ServerAuth.required(config)) return PtyConnectAuthorization.of((effect) => effect)
+    if (!ServerAuth.required(config)) return PtyConnectAuthorization.of((effect) => localAuthorized(effect, database))
     return PtyConnectAuthorization.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
         const url = new URL(request.url, "http://localhost")
-        if (hasPtyConnectTicketURL(url)) return yield* effect
-        if (sessionAuthorized(request, config)) return yield* effect
+        if (hasPtyConnectTicketURL(url)) return yield* localAuthorized(effect, database)
+        if (sessionAuthorized(request, config)) return yield* localAuthorized(effect, database)
         return yield* credentialFromURL(url, request).pipe(
-          Effect.flatMap((credential) => validateCredential(effect, credential, config)),
+          Effect.flatMap((credential) =>
+            validateCredential(localAuthorized(effect, database), credential, config, url, request),
+          ),
         )
       }),
     )

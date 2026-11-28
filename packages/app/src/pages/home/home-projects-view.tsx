@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, For, type JSX, onCleanup, Show, splitProps } from "solid-js"
+import { type Accessor, createMemo, createUniqueId, For, type JSX, onCleanup, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { DragDropProvider, PointerSensor } from "@dnd-kit/solid"
 import { isSortable, useSortable } from "@dnd-kit/solid/sortable"
@@ -36,6 +36,7 @@ export type HomeProjectsViewProps = {
   homedir: Accessor<string>
   serverHealth: (server: ServerConnection.Any) => ServerHealth | undefined
   projectsForServer: (server: ServerConnection.Any) => LocalProject[]
+  recentlyClosedForServer: (server: ServerConnection.Any) => LocalProject[]
   collapsed: (server: ServerConnection.Any) => boolean
   canDefaultServer: Accessor<boolean>
   defaultServerKey: Accessor<ServerConnection.Key | null | undefined>
@@ -51,8 +52,7 @@ export type HomeProjectsViewProps = {
   onSetDefaultServer: (server: ServerConnection.Any | undefined) => void
   onRemoveServer: (server: ServerConnection.Any) => void
   onMoveProject: (server: ServerConnection.Any, worktree: string, index: number) => void
-  onSelectProject: (server: ServerConnection.Any, directory: string) => void
-  onAddProjects: (server: ServerConnection.Any, directories: string[]) => void
+  onReopenProject: (server: ServerConnection.Any, directory: string) => void
   onOpenProjectNewSession: (server: ServerConnection.Any, directory: string) => void
   onEditProject: (server: ServerConnection.Any, project: LocalProject) => void
   onRevealProject: (server: ServerConnection.Any, project: LocalProject) => void
@@ -61,9 +61,19 @@ export type HomeProjectsViewProps = {
   onOpenArchive: () => void
   onOpenSettings: () => void
   onOpenHelp: () => void
-}
+} & (
+  | { embedded?: false; onSelectProject: (server: ServerConnection.Any, directory: string) => void }
+  | {
+      embedded: true
+      projectTree: {
+        expanded: (server: ServerConnection.Any, directory: string) => boolean
+        toggle: (server: ServerConnection.Any, directory: string) => void
+        renderChildren: (server: ServerConnection.Any, project: LocalProject) => JSX.Element
+      }
+    }
+)
 
-export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boolean }) {
+export function HomeProjectsView(props: HomeProjectsViewProps) {
   const [contextMenu, setContextMenu] = createStore({ open: undefined as string | undefined })
   const contextMenuProps = {
     contextMenuOpen: (id: string) => contextMenu.open === id,
@@ -71,11 +81,13 @@ export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boo
   }
   return (
     <aside
-      class={props.embedded
-        ? "flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden"
-        : `mt-6 flex min-h-0 min-w-0 flex-col gap-4 overflow-hidden
+      class={
+        props.embedded
+          ? "flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden"
+          : `mt-6 flex min-h-0 min-w-0 flex-col gap-4 overflow-hidden
         lg:sticky lg:top-14 lg:mt-14 lg:h-[calc(100cqh-56px)] lg:self-start lg:pt-10
-        lg:border-r lg:border-v2-border-border-muted`}
+        lg:border-r lg:border-v2-border-border-muted`
+      }
       aria-label={props.language.t("home.projects")}
       onWheel={(event) => {
         if (event.target === event.currentTarget) return
@@ -105,10 +117,10 @@ export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boo
         <Show
           when={props.servers().length > 1}
           fallback={
-            <div class="pr-3">
+            <div class="flex min-w-0 flex-col gap-1 pr-3">
               <Show
                 when={props.projects().length > 0}
-                fallback={<HomeProjectEmpty {...props} server={props.servers()[0]} items={props.recentlyClosed()} />}
+                fallback={<HomeProjectAddRow {...props} server={props.servers()[0]} />}
               >
                 <HomeProjectList
                   {...props}
@@ -117,6 +129,7 @@ export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boo
                   items={props.projects()}
                 />
               </Show>
+              <HomeRecentlyClosedProjects {...props} server={props.servers()[0]} items={props.recentlyClosed()} />
             </div>
           }
         >
@@ -124,8 +137,9 @@ export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boo
             <For each={props.servers()}>
               {(item) => {
                 const projects = () => props.projectsForServer(item)
+                const recentlyClosed = () => props.recentlyClosedForServer(item)
                 const healthy = () => !!props.serverHealth(item)?.healthy
-                const hasProjects = () => projects().length > 0
+                const hasItems = () => projects().length > 0 || recentlyClosed().length > 0
                 const collapsed = () => props.collapsed(item)
                 return (
                   <div class="flex min-w-0 flex-col gap-1">
@@ -133,6 +147,7 @@ export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boo
                       server={item}
                       {...props}
                       {...contextMenuProps}
+                      hasItems={hasItems()}
                       selected={
                         !props.archiveSelected() &&
                         props.selection().server === ServerConnection.key(item) &&
@@ -141,9 +156,12 @@ export function HomeProjectsView(props: HomeProjectsViewProps & { embedded?: boo
                       collapsed={collapsed()}
                       health={props.serverHealth(item)}
                     />
-                    <Show when={healthy() && hasProjects() && !collapsed()}>
+                    <Show when={healthy() && hasItems() && !collapsed()}>
                       <div class="mx-3 h-px bg-v2-border-border-base" />
-                      <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />
+                      <Show when={projects().length > 0}>
+                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />
+                      </Show>
+                      <HomeRecentlyClosedProjects {...props} server={item} items={recentlyClosed()} />
                     </Show>
                   </div>
                 )
@@ -211,7 +229,6 @@ export function HomeUtilityNav(props: {
 
 function HomeServerRow(props: {
   language: HomeProjectsViewProps["language"]
-  projectsForServer: HomeProjectsViewProps["projectsForServer"]
   contextMenuOpen: HomeProjectsContextMenuProps["contextMenuOpen"]
   canDefaultServer: HomeProjectsViewProps["canDefaultServer"]
   defaultServerKey: HomeProjectsViewProps["defaultServerKey"]
@@ -223,12 +240,12 @@ function HomeServerRow(props: {
   onSetContextMenuOpen: HomeProjectsContextMenuProps["onSetContextMenuOpen"]
   onChooseProject: HomeProjectsViewProps["onChooseProject"]
   server: ServerConnection.Any
+  hasItems: boolean
   selected: boolean
   collapsed: boolean
   health: ServerHealth | undefined
 }) {
   const healthy = () => !!props.health?.healthy
-  const canToggle = () => healthy() && props.projectsForServer(props.server).length > 0
   const contextMenuID = () => serverContextMenuID(props.server)
   onCleanup(() => {
     const id = contextMenuID()
@@ -238,41 +255,11 @@ function HomeServerRow(props: {
     <div class="group/server relative flex h-7 min-w-0 items-center rounded-[6px]">
       <HomeProjectNavButton
         type="button"
-        class="pr-16 disabled:opacity-60"
+        class="pl-8 pr-16 disabled:opacity-60"
         data-selected={props.selected ? "" : undefined}
         disabled={!healthy()}
         onClick={() => props.onFocusServer(props.server)}
       >
-        <span
-          data-action="home-server-collapse"
-          class={`
-            -ml-0.5 -mr-1.5 inline-flex size-5 shrink-0 items-center justify-center
-            rounded-[4px] text-v2-icon-icon-muted
-          `}
-          classList={{
-            "hover:bg-v2-overlay-simple-overlay-hover": canToggle(),
-            "cursor-default opacity-40": !canToggle(),
-          }}
-          aria-label={
-            props.collapsed ? props.language.t("home.server.expand") : props.language.t("home.server.collapse")
-          }
-          aria-disabled={!canToggle()}
-          aria-expanded={canToggle() ? !props.collapsed : undefined}
-          onClick={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            if (!canToggle()) return
-            props.onToggleCollapsed(props.server)
-          }}
-          onPointerDown={(event) => event.preventDefault()}
-        >
-          <IconV2
-            name="chevron-down"
-            size="small"
-            class="transition-transform duration-150 ease-in-out"
-            style={{ transform: `rotate(${props.collapsed ? -90 : 0}deg)` }}
-          />
-        </span>
         <div class="flex size-4 shrink-0 items-center justify-center -mr-0.5">
           <ServerHealthIndicator health={props.health} />
         </div>
@@ -292,6 +279,17 @@ function HomeServerRow(props: {
           </Show>
         </span>
       </HomeProjectNavButton>
+      <button
+        type="button"
+        data-action="home-server-collapse"
+        class="absolute left-0 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md"
+        aria-label={props.collapsed ? props.language.t("home.server.expand") : props.language.t("home.server.collapse")}
+        aria-expanded={!props.collapsed}
+        disabled={!healthy() || !props.hasItems}
+        onClick={() => props.onToggleCollapsed(props.server)}
+      >
+        <IconV2 name="chevron-down" size="small" style={{ transform: `rotate(${props.collapsed ? -90 : 0}deg)` }} />
+      </button>
       <div
         class={`
           hover-reveal absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-1
@@ -350,7 +348,8 @@ function HomeProjectList(props: HomeProjectListProps) {
             event.pointerType === "touch"
               ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
               : [new PointerActivationConstraints.Distance({ value: 4 })],
-          preventActivation: (event) => event.target instanceof Element && !!event.target.closest("[data-action]"),
+          preventActivation: (event) =>
+            event.target instanceof Element && !!event.target.closest("[data-action], [data-project-children]"),
         }),
       ]}
       modifiers={[RestrictToVerticalAxis, RestrictToElement.configure({ element: () => listRef })]}
@@ -363,7 +362,7 @@ function HomeProjectList(props: HomeProjectListProps) {
         const source = event.operation.source
         if (event.canceled || !isSortable(source)) return
         if (source.initialIndex !== source.index) props.onMoveProject(props.server, source.id.toString(), source.index)
-        if (props.selection().server !== ServerConnection.key(props.server))
+        if (!props.embedded && props.selection().server !== ServerConnection.key(props.server))
           props.onSelectProject(props.server, source.id.toString())
       }}
     >
@@ -410,34 +409,36 @@ function HomeProjectSlot(
   )
 }
 
-function HomeProjectEmpty(
-  props: HomeProjectsViewProps & {
-    server: ServerConnection.Any
-    items: LocalProject[]
-  },
-) {
+function HomeProjectAddRow(props: HomeProjectsViewProps & { server: ServerConnection.Any }) {
   const unreachable = () => props.serverHealth(props.server)?.healthy === false
   return (
-    <div class="flex min-w-0 flex-col gap-1">
-      <HomeProjectNavButton
-        type="button"
-        data-action="home-add-project-row"
-        class="disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted"
-        disabled={unreachable()}
-        onClick={() => props.onChooseProject(props.server)}
-      >
-        <IconV2 name="folder-add-left" size="small" />
-        <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("home.project.add")}</span>
-      </HomeProjectNavButton>
-      <Show when={props.items.length > 0}>
+    <HomeProjectNavButton
+      type="button"
+      data-action="home-add-project-row"
+      class="disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted"
+      disabled={unreachable()}
+      onClick={() => props.onChooseProject(props.server)}
+    >
+      <IconV2 name="folder-add-left" size="small" />
+      <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("home.project.add")}</span>
+    </HomeProjectNavButton>
+  )
+}
+
+function HomeRecentlyClosedProjects(
+  props: HomeProjectsViewProps & { server: ServerConnection.Any; items: LocalProject[] },
+) {
+  return (
+    <Show when={props.items.length > 0}>
+      <div class="flex min-w-0 flex-col gap-1">
         <div class="mt-3 flex h-7 min-w-0 shrink-0 items-center pl-1.5 pr-3">
           <div class="text-v2-text-text-faint [font-weight:530]">{props.language.t("home.recentlyClosed")}</div>
         </div>
         <For each={props.items}>
           {(project) => <HomeRecentlyClosedRow {...props} project={project} server={props.server} />}
         </For>
-      </Show>
-    </div>
+      </div>
+    </Show>
   )
 }
 
@@ -461,7 +462,7 @@ function HomeRecentlyClosedRow(
         data-component="home-recently-closed-row"
         class="disabled:opacity-60"
         disabled={unreachable()}
-        onClick={() => props.onAddProjects(props.server, [props.project.worktree])}
+        onClick={() => props.onReopenProject(props.server, props.project.worktree)}
       >
         <HomeProjectAvatar project={props.project} outline />
         <span class={HOME_PROJECT_NAV_LABEL}>{displayName(props.project)}</span>
@@ -491,30 +492,42 @@ function HomeProjectRow(
       return props.index()
     },
   })
+  const childrenID = createUniqueId()
+  const expanded = () => props.embedded && props.projectTree.expanded(props.server, props.project.worktree)
+  const selected = () => !props.embedded && props.selected
   let pointerDownSelected: boolean | undefined
-  const contextMenuID = () => projectContextMenuID(props.server, props.project.worktree)
+  // This identity belongs to the mounted worktree row, including cleanup and late menu callbacks.
+  const menuOwnerID = projectContextMenuID(props.server, props.project.worktree)
+  const contextMenuID = () => menuOwnerID
   onCleanup(() => {
     const id = contextMenuID()
     if (props.contextMenuOpen(id)) props.onSetContextMenuOpen(id, false)
   })
-  return (
+  const row = (ref?: typeof sortable.ref) => (
     <div
-      ref={sortable.ref}
-      class="group/project relative flex h-11 min-w-0 items-center rounded-[12px]"
+      ref={ref}
+      class={
+        props.embedded
+          ? "workspace-sidebar__project-header"
+          : "group/project relative flex h-11 min-w-0 items-center rounded-[12px]"
+      }
       classList={{ "z-10": sortable.isDragSource() }}
     >
       <HomeProjectNavButton
         type="button"
         data-component="home-project-row"
-        class="h-11 rounded-[12px] gap-3 px-2 pr-16 disabled:opacity-60"
+        class={props.embedded ? "disabled:opacity-60" : "h-11 rounded-[12px] gap-3 px-2 pr-16 disabled:opacity-60"}
         classList={{
           "bg-v2-background-bg-layer-01 text-v2-text-text-base": sortable.isDragSource(),
           "[box-shadow:inset_0_0_0_0.5px_var(--v2-border-border-muted)]": sortable.isDragSource(),
         }}
-        data-selected={props.selected ? "" : undefined}
-        aria-current={props.selected ? "page" : undefined}
+        data-selected={selected() ? "" : undefined}
+        aria-current={selected() ? "page" : undefined}
+        aria-expanded={props.embedded ? expanded() : undefined}
+        aria-controls={props.embedded ? childrenID : undefined}
         disabled={serverUnreachable()}
         onPointerDown={(event) => {
+          if (props.embedded) return
           // Same-server mouse selection happens on pointerdown (like tabs),
           // but only ever selects; selectProject toggles, and deselecting here
           // would fire on every drag before the threshold is met. Cross-server
@@ -531,6 +544,10 @@ function HomeProjectRow(
           // The drag sensor calls preventDefault on post-drag clicks; never
           // toggle selection as part of a reorder.
           if (event.defaultPrevented) return
+          if (props.embedded) {
+            props.projectTree.toggle(props.server, props.project.worktree)
+            return
+          }
           // Keyboard activation and touch taps keep the original toggle.
           if (event.detail === 0 || pointerDownSelected === undefined) {
             props.onSelectProject(props.server, props.project.worktree)
@@ -542,18 +559,24 @@ function HomeProjectRow(
           pointerDownSelected = undefined
         }}
       >
+        <IconV2
+          name="chevron-down"
+          size="small"
+          data-project-disclosure
+          style={{ transform: `rotate(${(props.embedded ? expanded() : selected()) ? 0 : -90}deg)` }}
+        />
         <HomeProjectAvatar project={props.project} />
         <span class={HOME_PROJECT_NAV_LABEL}>{displayName(props.project)}</span>
       </HomeProjectNavButton>
       <div
-        class={`
+        class={props.embedded ? "workspace-sidebar__project-actions" : `
           hover-reveal absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-1
           group-hover/project:opacity-100 focus-within:opacity-100 data-[menu=true]:opacity-100
         `}
         data-menu={props.contextMenuOpen(contextMenuID())}
       >
         <MenuV2
-          gutter={6}
+          gutter={4}
           modal={false}
           placement="bottom-end"
           open={props.contextMenuOpen(contextMenuID())}
@@ -602,8 +625,18 @@ function HomeProjectRow(
           size="small"
           icon={<IconV2 name="edit" />}
           aria-label={props.language.t("command.session.new")}
+          title={props.embedded ? props.language.t("command.session.new") : undefined}
           onClick={() => props.onOpenProjectNewSession(props.server, props.project.worktree)}
         />
+      </div>
+    </div>
+  )
+  if (!props.embedded) return row(sortable.ref)
+  return (
+    <div ref={sortable.ref} class="min-w-0">
+      {row()}
+      <div id={childrenID} hidden={!expanded()} data-project-children>
+        <Show when={expanded()}>{props.projectTree.renderChildren(props.server, props.project)}</Show>
       </div>
     </div>
   )
@@ -633,12 +666,17 @@ function HomeProjectNavButton(props: JSX.ButtonHTMLAttributes<HTMLButtonElement>
 
 function HomeProjectAvatar(props: { project: LocalProject; outline?: boolean }) {
   const name = createMemo(() => displayName(props.project))
+  const src = createMemo(() =>
+    props.outline ? undefined : getProjectAvatarSource(props.project.id, props.project.icon),
+  )
   return (
-    <ProjectAvatar
-      class="!size-10"
-      fallback={name()}
-      src={props.outline ? undefined : getProjectAvatarSource(props.project.id, props.project.icon)}
-      variant={props.outline ? "outline" : getProjectAvatarVariant(props.project.icon?.color)}
-    />
+    <Show when={src()} fallback={<IconV2 name="folder" size="small" data-default-project-icon />}>
+      <ProjectAvatar
+        class="!size-5"
+        fallback={name()}
+        src={src()}
+        variant={props.outline ? "outline" : getProjectAvatarVariant(props.project.icon?.color)}
+      />
+    </Show>
   )
 }

@@ -11,7 +11,8 @@ type WatcherOps = {
   isOpen?: (path: string) => boolean
   loadFile: (path: string) => void
   node: (path: string) => FileNode | undefined
-  isDirLoaded: (path: string) => boolean
+  isDirObserved: (path: string) => boolean
+  retireDir?: (path: string) => void
   refreshDir: (path: string) => void
 }
 
@@ -24,7 +25,8 @@ export function invalidateFromWatcher(event: WatcherEvent, ops: WatcherOps) {
   if (!rawPath) return
   if (!kind) return
 
-  const path = ops.normalize(rawPath)
+  const windowsAbsolute = /^[a-z]:[\\/]|^\\\\/i.test(rawPath)
+  const path = ops.normalize(windowsAbsolute ? rawPath.replaceAll("\\", "/") : rawPath)
   if (!path) return
   if (path.startsWith(".git/")) return
 
@@ -40,14 +42,17 @@ export function invalidateFromWatcher(event: WatcherEvent, ops: WatcherOps) {
       return path
     })()
     if (dir === undefined) return
-    if (!ops.isDirLoaded(dir)) return
+    if (!ops.isDirObserved(dir)) return
     ops.refreshDir(dir)
     return
   }
   if (kind !== "add" && kind !== "unlink") return
+  if (kind === "unlink" && (ops.node(path)?.type === "directory" || ops.isDirObserved(path))) {
+    ops.retireDir?.(path)
+  }
 
   const parent = path.split("/").slice(0, -1).join("/")
-  if (!ops.isDirLoaded(parent)) return
+  if (!ops.isDirObserved(parent)) return
 
   ops.refreshDir(parent)
 }

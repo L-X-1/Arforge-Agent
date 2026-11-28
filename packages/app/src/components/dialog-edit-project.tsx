@@ -108,6 +108,11 @@ export function DialogEditProject(props: { project: LocalProject; server: Server
                 <span>{language.t("dialog.project.edit.icon.recommended")}</span>
               </div>
             </div>
+            <Show when={model.store.iconReadFailed}>
+              <p class="text-12-regular text-text-danger" role="alert">
+                {language.t("dialog.project.edit.icon.readFailed")}
+              </p>
+            </Show>
           </div>
 
           <Show when={!model.store.iconOverride}>
@@ -156,11 +161,22 @@ export function DialogEditProject(props: { project: LocalProject; server: Server
           />
         </div>
 
+        <Show when={model.save.isError}>
+          <p class="text-12-regular text-text-danger" role="alert">
+            {language.t("common.requestFailed")}
+          </p>
+        </Show>
+        <Show when={!model.save.isPending && !model.save.isError && model.hasNewerChanges()}>
+          <p class="text-12-regular text-text-weak" role="status">
+            {language.t("dialog.project.edit.newerChanges")}
+          </p>
+        </Show>
+
         <div class="flex justify-end gap-2">
           <Button type="button" variant="ghost" size="large" onClick={model.close}>
             {language.t("common.cancel")}
           </Button>
-          <Button type="submit" variant="primary" size="large" disabled={model.save.isPending}>
+          <Button type="submit" variant="primary" size="large" disabled={model.saveDisabled()}>
             {model.save.isPending ? language.t("common.saving") : language.t("common.save")}
           </Button>
         </div>

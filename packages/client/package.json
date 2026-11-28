@@ -6,7 +6,8 @@
   "license": "UNLICENSED",
   "exports": {
     ".": "./src/index.ts",
-    "./effect": "./src/effect.ts"
+    "./effect": "./src/effect.ts",
+    "./operation-index": "./src/generated/operation-index.ts"
   },
   "scripts": {
     "generate": "bun run script/build.ts",

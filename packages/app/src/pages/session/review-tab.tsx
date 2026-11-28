@@ -20,6 +20,7 @@ type ReviewDiff = FileDiffInfo | SnapshotFileDiff | VcsFileDiff
 export interface SessionReviewTabProps {
   title?: JSX.Element
   empty?: JSX.Element
+  notice?: JSX.Element
   diffs: () => ReviewDiff[]
   view: () => ReturnType<ReturnType<typeof useLayout>["view"]>
   diffStyle: DiffStyle
@@ -134,6 +135,7 @@ export function SessionReviewTab(props: SessionReviewTabProps) {
     <SessionReview
       title={props.title}
       empty={props.empty}
+      notice={props.notice}
       scrollRef={(el) => {
         scroll = el
         makeEventListener(el, "wheel", handleInteraction, { passive: true, capture: true })

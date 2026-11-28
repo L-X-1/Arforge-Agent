@@ -113,7 +113,7 @@ export function pickerRelativePath(base: string | undefined, path: string) {
   return targetPath.slice(prefix.length)
 }
 
-export function currentPickerSuggestions<T>(result: { query: string; items: readonly T[] } | undefined, query: string) {
+export function currentPickerSuggestions<T, Query>(result: { query: Query; items: readonly T[] } | undefined, query: Query) {
   if (result?.query !== query) return []
   return result.items
 }
@@ -136,6 +136,16 @@ export function advanceTreePreload(advanced: Set<string>, path: string) {
 
 export function activeTreeNavigation(request: number, current: number) {
   return request === current
+}
+
+export function isPickerBranchExpanded(path: string, expanded: ReadonlySet<string>) {
+  while (path) {
+    if (!expanded.has(path)) return false
+    const separator = path.lastIndexOf("/")
+    if (separator === -1) return true
+    path = path.slice(0, separator)
+  }
+  return false
 }
 
 export function createPriorityTaskQueue<T>(concurrency: number) {
@@ -321,6 +331,22 @@ export function displayPickerPath(path: string, input: string, home: string) {
   return pickerTilde(value, home) || value
 }
 
+export function directoryPickerSearchText(absolute: string, home: string) {
+  const full = displayPickerPath(absolute, "", "")
+  const tilde = displayPickerPath(full, "~", home)
+  const withSlash = (value: string, separator = "/") => {
+    if (!value) return ""
+    return value.endsWith(separator) ? value : value + separator
+  }
+  const aliases = [full, withSlash(full), tilde, withSlash(tilde), getFilename(full)]
+  const canonical = trimPickerPath(full)
+  if (/^[A-Za-z]:\//.test(canonical) || canonical.startsWith("//")) {
+    const native = nativePickerPath(canonical)
+    aliases.push(canonical, withSlash(canonical), native, withSlash(native, "\\"))
+  }
+  return Array.from(new Set(aliases.filter(Boolean))).join("\n")
+}
+
 export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string | undefined; home: () => string }) {
   const cache = new Map<string, Promise<Array<{ name: string; absolute: string }>>>()
   let current = 0
@@ -345,7 +371,6 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
     const request = args.sdk.api.file
       .list({ location: { directory: key } })
       .then((result) => result.data)
-      .catch(() => [])
       .then((nodes) =>
         nodes
           .filter((node) => node.type === "directory")
@@ -354,22 +379,31 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
             return { name: getFilename(relative), absolute: joinPickerPath(key, relative) }
           }),
       )
+      .catch((error: unknown) => {
+        if (cache.get(key) === request) cache.delete(key)
+        throw error
+      })
     cache.set(key, request)
     return request
-  }
-
-  const match = async (directory: string, query: string, limit: number) => {
-    const items = await directories(directory)
-    if (!query) return items.slice(0, limit).map((item) => item.absolute)
-    return fuzzysort.go(query, items, { key: "name", limit }).map((item) => item.obj.absolute)
   }
 
   return async (filter: string) => {
     const token = ++current
     const active = () => token === current
+    let failed = false
+    const readFailed = () => {
+      failed = true
+      return []
+    }
+    const result = (paths: string[]) => (active() ? { paths, failed } : { paths: [], failed: false })
+    const match = async (directory: string, query: string, limit: number) => {
+      const items = await directories(directory).catch(readFailed)
+      if (!query) return items.slice(0, limit).map((item) => item.absolute)
+      return fuzzysort.go(query, items, { key: "name", limit }).map((item) => item.obj.absolute)
+    }
     const value = cleanPickerInput(filter)
     const input = scoped(value)
-    if (!input) return [] as string[]
+    if (!input) return result([])
     const raw = normalizePickerDrive(value)
     const pathInput = raw.startsWith("~") || !!pickerRoot(raw) || raw.includes("/")
     const query = normalizePickerDrive(input.path)
@@ -377,31 +411,29 @@ export function createDirectorySearch(args: { sdk: ServerSDK; base: () => string
       const results = await args.sdk.api.file
         .find({ location: { directory: input.directory }, query, type: "directory", limit: 50 })
         .then((result) => result.data.map((entry) => entry.path))
-        .catch(() => [])
-      if (!active()) return []
-      return results.map((path) => joinPickerPath(input.directory, path)).slice(0, 50)
+        .catch(readFailed)
+      return result(results.map((path) => joinPickerPath(input.directory, path)).slice(0, 50))
     }
     const segments = query.replace(/^\/+/, "").split("/")
     const head = segments.slice(0, -1).filter((part) => part && part !== ".")
     const tail = segments.at(-1) ?? ""
     let paths = [input.directory]
     for (const part of head) {
-      if (!active()) return []
+      if (!active()) return result([])
       if (part === "..") {
         paths = paths.map(pickerParent)
         continue
       }
       paths = Array.from(new Set((await Promise.all(paths.map((path) => match(path, part, 4)))).flat())).slice(0, 12)
-      if (!active() || paths.length === 0) return []
+      if (!active() || paths.length === 0) return result([])
     }
     const matches = Array.from(new Set((await Promise.all(paths.map((path) => match(path, tail, 50)))).flat()))
-    if (!active()) return []
+    if (!active()) return result([])
     const base = raw.startsWith("~") ? trimPickerPath(input.directory) : ""
-    if (raw.endsWith("/") || !tail) return Array.from(new Set([base, ...matches].filter(Boolean))).slice(0, 50)
+    if (raw.endsWith("/") || !tail) return result(Array.from(new Set([base, ...matches].filter(Boolean))).slice(0, 50))
     const target = matches.find((path) => getFilename(path).toLowerCase() === tail.toLowerCase())
-    if (!target) return matches.slice(0, 50)
+    if (!target) return result(matches.slice(0, 50))
     const children = await match(target, "", 30)
-    if (!active()) return []
-    return Array.from(new Set([base, ...matches, ...children].filter(Boolean))).slice(0, 50)
+    return result(Array.from(new Set([base, ...matches, ...children].filter(Boolean))).slice(0, 50))
   }
 }

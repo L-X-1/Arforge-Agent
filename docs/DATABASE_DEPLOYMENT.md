@@ -1,19 +1,18 @@
 # Database deployment and recovery
 
-Arforge supports two release database profiles. The selected profile is explicit
-so a temporary server outage can never redirect writes into an unrelated local
-database.
+This guide covers TypeScript product storage, retained Python databases and historical operations records. Start with the [current data model and deployment design](DATA_AND_DEPLOYMENT_DESIGN.md) to identify the store for your feature. For a private Core PostgreSQL deployment, follow the [Core release runbook](CORE_POSTGRES_RELEASE_RUNBOOK.md).
 
 ## Local desktop release
 
-Set:
+TypeScript Core opens a channel-specific SQLite database in its data directory when the process selects SQLite. An explicit `ARFORGE_DB` can select a SQLite file or `:memory:` for an isolated test. When that override is absent and `ARFORGE_DB_URL` uses a PostgreSQL scheme, Core connects to PostgreSQL. This choice applies to the desktop's TypeScript backend as well. [Dialect selection](../packages/core/src/database/dialect.ts) · [Product database path](../packages/core/src/database/database.ts)
+
+For retained Python consumers, local mode is configured with:
 
 ```text
 ARFORGE_DATABASE_MODE=local
 ```
 
-Do not set `ARFORGE_DB_URL` or `ARFORGE_MULTIAGENT_DB_URL` unless both values are
-explicit SQLite URLs. The default files are:
+Any explicit URLs consumed by Python in local mode must use SQLite. Examples of legacy profile files include:
 
 - `$ARFORGE_HOME/learning.db`
 - `$ARFORGE_HOME/multiagent.db`
@@ -22,12 +21,7 @@ explicit SQLite URLs. The default files are:
 - `$ARFORGE_HOME/state/feedback.db`
 - `$ARFORGE_HOME/workflows/graph-runs.sqlite3` (local/test Workflow Graph only)
 
-Every Arforge-owned connection enables WAL, foreign-key enforcement, a bounded
-busy timeout, and `synchronous=NORMAL`. ORM transactions are serialized inside
-the Sidecar because SQLite supports only one writer at a time.
-
-Use local mode only when one installed Arforge instance owns the profile. It is
-not a shared network-filesystem or multi-host database.
+The product session history lives in the Core database. The listed legacy files have separate consumers and backup requirements. Use a dedicated local profile for a single-host SQLite installation.
 
 ## Server or team release
 
@@ -39,8 +33,7 @@ ARFORGE_DB_URL=postgresql://...
 ARFORGE_MULTIAGENT_DB_URL=postgresql://...
 ```
 
-Both URLs are required and must use PostgreSQL. Startup fails if the server is
-unavailable. Arforge does not silently downgrade server writes to SQLite.
+For TypeScript Core, configure the main PostgreSQL URL and leave the SQLite override unset. For Python consumers in server mode the main URL is required; the multi-agent URL can be set explicitly or derived from the main database name with an `_ma` suffix. A PostgreSQL connection failure does not trigger an automatic switch to SQLite. [Python URL resolution](../arforge/database/config.py)
 
 ## Schema lifecycle
 
@@ -51,8 +44,8 @@ Run the credential-redacted, read-only topology check before any migration:
 ```
 
 It uses PostgreSQL's official `psql` client, prints database targets without
-credentials, and does not create schemas or change rows. The current private
-machine result on 2026-07-28 is:
+credentials, and does not create schemas or change rows. A private machine
+audit on 2026-07-28 recorded:
 
 - main `arforge`: 45 physical/visible public tables, application role
   `arforge_app`, no public-schema CREATE privilege;
@@ -63,10 +56,7 @@ machine result on 2026-07-28 is:
 
 The exact alternatives and required approvals are recorded in
 `specs/postgres-topology-decision.json`. The owner selected the recommended
-separate `arforge_ma` database on 2026-07-28. Its least-privilege grants still
-need administrator repair, while Workflow Graph remains in the main `arforge`
-database because it is session-owned. No topology or grant change has yet been
-made from this decision.
+separate `arforge_ma` database on 2026-07-28. The audit identified a grant repair for that deployment. Inspect the selected target and its migration ledger for present-day status.
 
 The unified TypeScript product database is versioned by Core through
 `arforge_schema_migration`. In PostgreSQL deployments, the least-privilege
@@ -96,19 +86,13 @@ by a newer unsupported schema.
 
 ### Workflow Graph convergence
 
-Core contains an additive migration for the three Workflow Graph tables, while
-the Python scheduler uses the same PostgreSQL URL and enforces cross-process
-owner leases. A verified read-only SQLite importer is available at
-`scripts/import_workflow_graph_sqlite.py`.
-
-On this private machine the migration remains marked `.pending-admin` because
-no administrator URL is configured. This is an explicit incomplete deployment
-state, not a SQLite fallback: PostgreSQL Workflow Graph calls fail closed until
-the migration is activated and the legacy import report passes.
+Current workflow execution records the graph and node projection in a `DurableRun` checkpoint. The run owns the lease, budget and recovery state. The older SQL graph tables and SQLite import procedure belong to the migration path; the importer reads legacy SQLite data and writes its target only when explicitly applied. [Current workflow owner](../packages/core/src/analysis/durable-workflow.ts) · [Legacy store](../packages/core/src/analysis/workflow-graph.ts) · [Legacy importer](../scripts/import_workflow_graph_sqlite.py)
 
 ## Backup and restore
 
-Single configured database:
+For the current Core product, use the [encrypted PostgreSQL backup and recovery procedure](CORE_POSTGRES_RELEASE_RUNBOOK.md). The command spellings below describe the **historical Python CLI**. The unified TS CLI marks these legacy maintenance commands as unavailable. [Current command handling](../packages/arforge/src/cli-main.ts)
+
+Historical single-database commands:
 
 ```text
 arforge db-backup [path]
@@ -120,7 +104,7 @@ PostgreSQL uses custom-format `pg_dump`/`pg_restore`. SQLite uses the SQLite
 online backup API and runs `PRAGMA integrity_check` before publishing or
 restoring an image.
 
-All local SQLite databases:
+Historical SQLite profile commands:
 
 ```text
 arforge profile-backup [path]
@@ -162,10 +146,13 @@ powershell -ExecutionPolicy Bypass `
   -RetentionDays 30
 ```
 
-The task reads the application URL from the private
-`$HOME/.arforge/.env`; the database password is not placed in the scheduled
-task command line. Retention pruning runs only after the new backup has been
-created and verified.
+The scheduled task runs with `--administrator` for a complete dump. In the
+private `$HOME/.arforge/.env` file, set `ARFORGE_DB_URL` for the application
+database and `ARFORGE_DB_ADMIN_URL` for a separate PostgreSQL role on the same
+host and port. The backup uses the database named by `ARFORGE_DB_URL`.
+Keep both URLs in the private file so the scheduled task can read them without
+including passwords in its arguments. Retention pruning runs after the new
+backup has been created and verified.
 
 ## Disposable PostgreSQL restore drill
 
@@ -179,12 +166,26 @@ $env:ARFORGE_DB_ADMIN_URL = "postgresql://postgres:<password>@127.0.0.1:5432/pos
 Remove-Item Env:ARFORGE_DB_ADMIN_URL
 ```
 
-The drill refuses cross-server restores, creates a random database whose name
-starts with `arforge_restore_drill_`, restores the dump, compares exact row
-counts for every public table, terminates drill-only connections and drops the
-temporary database in a `finally` block.
+The drill requires `psql` alongside `pg_restore`. It refuses cross-server
+restores and restores to a randomly named `arforge_restore_drill_` database.
+The application URL selects the source database. The maintenance connection
+performs the comparison and needs permission to read all rows in source and
+restored ordinary tables, including partition leaves. If PostgreSQL would
+filter the rows by policy, the drill exits without publishing a result.
+The comparison uses a read-only snapshot of the source taken during the drill,
+so updates after the backup can appear as differences. The report records table
+names and counts. The temporary database and drill-only connections are removed
+in a `finally` block.
 
-Latest local acceptance evidence (2026-07-27):
+In desktop Settings, open **Database and local operations** and select
+**PostgreSQL backup** to see the latest archive filename. The panel reads
+the Windows encrypted store under `%LOCALAPPDATA%\Arforge\backups\postgresql`
+and the scheduled plaintext store under `$HOME/ArforgeBackups/PostgreSQL`.
+The **Recovery drill** card shows the result bound to the selected archive.
+A configured `ARFORGE_BACKUP_DIRECTORY` selects that directory instead of the
+two defaults.
+
+Historical acceptance evidence for this procedure (2026-07-27):
 
 - PostgreSQL custom dump size: 723,028 bytes;
 - backup catalog verification: passed;

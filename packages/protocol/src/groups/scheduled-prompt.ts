@@ -25,6 +25,7 @@ export const makeScheduledPromptGroup = <I extends HttpApiMiddleware.AnyId, S>(
         payload: Schema.Struct({
           name: ScheduledPrompt.Name,
           cron: ScheduledPrompt.Cron,
+          timezone: ScheduledPrompt.Timezone.pipe(Schema.optional),
           prompt: ScheduledPrompt.Prompt,
           recurring: Schema.Boolean.pipe(Schema.optional),
           durable: Schema.Boolean.pipe(Schema.optional),
@@ -38,7 +39,27 @@ export const makeScheduledPromptGroup = <I extends HttpApiMiddleware.AnyId, S>(
             identifier: "v2.scheduledPrompt.create",
             summary: "Create scheduled prompt",
             description:
-              "Create a bounded five-field local-time schedule. Schedules expire after seven days and are admitted through the normal session prompt queue.",
+              "Create a five-field schedule in a named IANA time zone. If omitted, use the server's local time zone. Schedules expire after seven days and enter the normal session prompt queue.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("scheduledPrompt.preview", `${root}/preview`, {
+        params,
+        payload: Schema.Struct({
+          scheduleID: ScheduledPrompt.ID.pipe(Schema.optional),
+          cron: ScheduledPrompt.Cron,
+          timezone: ScheduledPrompt.Timezone.pipe(Schema.optional),
+        }),
+        success: Schema.Struct({ data: ScheduledPrompt.Preview }),
+        error: [InvalidRequestError, ScheduledPromptNotFoundError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.scheduledPrompt.preview",
+            summary: "Preview the next matching time of a scheduled prompt",
+            description: "Resolve the next matching time before dispatch jitter without creating or updating a schedule.",
           }),
         ),
     )
@@ -77,6 +98,7 @@ export const makeScheduledPromptGroup = <I extends HttpApiMiddleware.AnyId, S>(
           expectedRevision: PositiveInt,
           name: ScheduledPrompt.Name.pipe(Schema.optional),
           cron: ScheduledPrompt.Cron.pipe(Schema.optional),
+          timezone: ScheduledPrompt.Timezone.pipe(Schema.optional),
           prompt: ScheduledPrompt.Prompt.pipe(Schema.optional),
           enabled: Schema.Boolean.pipe(Schema.optional),
           recurring: Schema.Boolean.pipe(Schema.optional),

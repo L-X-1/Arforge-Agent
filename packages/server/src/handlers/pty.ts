@@ -1,4 +1,5 @@
 import { Pty } from "@arforge-ai/core/pty"
+import { Shell } from "@arforge-ai/core/shell"
 import { PtyProtocol } from "@arforge-ai/core/pty/protocol"
 import { PtyTicket } from "@arforge-ai/core/pty/ticket"
 import { Location } from "@arforge-ai/core/location"
@@ -29,6 +30,12 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     const environment = yield* PtyEnvironment.Service
 
     return handlers
+      .handle(
+        "pty.shells",
+        Effect.fn(function* () {
+          return yield* response(Effect.promise(() => Shell.list()))
+        }),
+      )
       .handle(
         "pty.list",
         Effect.fn(function* () {
@@ -201,11 +208,16 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             while (true) {
               const item = yield* Queue.take(outbox)
               yield* write(item)
-              if (item instanceof Socket.CloseEvent) return
+              // writer only starts the close handshake. Let runRaw observe its
+              // completion before this upgraded handler returns; otherwise the
+              // Node HTTP adapter writes an HTTP response into the WS stream.
+              if (item instanceof Socket.CloseEvent) return yield* Effect.never
             }
           })
 
-          yield* Effect.race(
+          // Socket closure is a typed failure by default; raceFirst must also
+          // release the waiting drain on that outcome, not wait for a success.
+          yield* Effect.raceFirst(
             drain,
             socket.runRaw((message) => {
               const decoded = PtyProtocol.decodeInput(message)

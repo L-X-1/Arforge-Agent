@@ -350,6 +350,7 @@ def restore_backup(
                 "--if-exists",
                 "--no-owner",
                 "--no-privileges",
+                "--exit-on-error",
                 *db_args,
                 verified.path,
             ],

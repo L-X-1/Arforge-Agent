@@ -35,6 +35,9 @@ import { reviewTooltipKeybind } from "../command-tooltip-keybind"
 import { useTitlebarRightMount } from "../titlebar"
 import { useSettingsDialog } from "../settings-dialog"
 import { useSessionOperationsText } from "./session-operations-text"
+import { copyWorkspacePath } from "./open-in-app"
+import { openSessionContext } from "../session-context-usage"
+import { closeSessionDetails, SessionDetailDrawerHost } from "./session-detail-drawer"
 
 const OPEN_APPS = [
   "vscode",
@@ -139,7 +142,13 @@ const showRequestError = (language: ReturnType<typeof useLanguage>, err: unknown
   })
 }
 
-export function SessionHeader() {
+export function SessionHeader(
+  props: {
+    executionRunning?: boolean
+    executionStepCount?: number
+    onOpenExecution?: () => void
+  } = {},
+) {
   const layout = useLayout()
   const sessionOperationsText = useSessionOperationsText()
   const command = useCommand()
@@ -148,9 +157,63 @@ export function SessionHeader() {
   const language = useLanguage()
   const settings = useSettings()
   const sync = useSync()
-  const openOperations = useSettingsDialog("session-goal-task", { sync })
+  const { params, view, tabs, sessionKey } = useSessionLayout()
+  const openOperations = useSettingsDialog("session-goal-task", { sync, restoreAfterReload: true })
+  const sessionLabel = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
+  const sessionMenus = [
+    {
+      group: "run" as const,
+      get label() { return sessionLabel("上下文与用量", "Context and usage") },
+      open: () => {
+        if (!params.id) return
+        closeSessionDetails()
+        openSessionContext({ view: view(), layout, tabs: tabs() })
+      },
+    },
+    {
+      group: "planning" as const,
+      get label() {
+        return sessionLabel("目标与任务", "Goals and tasks")
+      },
+      open: openOperations,
+    },
+    {
+      group: "planning" as const,
+      get label() {
+        return sessionLabel("待发送消息", "Queued messages")
+      },
+      open: useSettingsDialog("session-prompt-queue", { sync }),
+    },
+    {
+      group: "planning" as const,
+      get label() {
+        return sessionLabel("定时、触发器与协作等待", "Schedules, triggers and waits")
+      },
+      open: useSettingsDialog("session-automation", { sync }),
+    },
+    {
+      group: "records" as const,
+      get label() {
+        return sessionLabel("团队与子代理", "Team and subagents")
+      },
+      open: useSettingsDialog("session-team", { sync }),
+    },
+    {
+      group: "records" as const,
+      get label() {
+        return sessionLabel("检查点与对话回退", "Checkpoints and rewind")
+      },
+      open: useSettingsDialog("session-checkpoint", { sync }),
+    },
+    {
+      group: "records" as const,
+      get label() {
+        return sessionLabel("会话反馈", "Session feedback")
+      },
+      open: useSettingsDialog("session-feedback", { sync }),
+    },
+  ]
   const terminal = useTerminal()
-  const { params, view } = useSessionLayout()
 
   const projectDirectory = createMemo(() => decode64(params.dir) ?? "")
   const project = createMemo(() => {
@@ -239,6 +302,11 @@ export function SessionHeader() {
     messageAgentColor(params.id ? sync().data.message[params.id] : undefined, sync().data.agent),
   )
   const v2ActionsState = createMemo<SessionHeaderV2ActionsState>(() => ({
+    sessionMenus,
+    sessionScope: sessionKey(),
+    terminalOpened: view().terminal.opened(),
+    terminalLabel: language.t("command.terminal.toggle"),
+    onTerminalToggle: toggleTerminal,
     statusVisible: status(),
     statusLabel: language.t("status.popover.trigger"),
     reviewLabel: language.t("command.review.toggle"),
@@ -249,6 +317,16 @@ export function SessionHeader() {
     operationsVisible: !!params.id,
     operationsLabel: sessionOperationsText().title,
     onOperationsOpen: () => openOperations(),
+    executionVisible: !!params.id,
+    executionRunning: props.executionRunning ?? false,
+    executionStepCount: props.executionStepCount ?? 0,
+    executionLabel:
+      language.locale() === "zh"
+        ? "查看执行过程"
+        : language.locale() === "zht"
+          ? "查看執行過程"
+          : "View execution process",
+    onExecutionOpen: props.onOpenExecution ?? (() => openOperations()),
   }))
 
   const selectApp = (app: OpenApp) => {
@@ -272,21 +350,7 @@ export function SessionHeader() {
       })
   }
 
-  const copyPath = () => {
-    const directory = projectDirectory()
-    if (!directory) return
-    navigator.clipboard
-      .writeText(directory)
-      .then(() => {
-        showToast({
-          variant: "success",
-          icon: "circle-check",
-          title: language.t("session.share.copy.copied"),
-          description: directory,
-        })
-      })
-      .catch((err: unknown) => showRequestError(language, err))
-  }
+  const copyPath = () => void copyWorkspacePath(projectDirectory(), language)
 
   const [centerMount, setCenterMount] = createSignal<HTMLElement | null>(null)
   const rightMount = useTitlebarRightMount()
@@ -296,6 +360,7 @@ export function SessionHeader() {
 
   return (
     <>
+      <Show when={isV2() && params.id}><SessionDetailDrawerHost /></Show>
       <Show when={search() && centerMount()}>
         {(mount) => (
           <Portal mount={mount()}>
@@ -330,7 +395,7 @@ export function SessionHeader() {
         {(mount) => (
           <Portal mount={mount()}>
             <Show
-              when={isV2}
+              when={isV2()}
               fallback={
                 <div class="flex items-center gap-2">
                   <Show when={projectDirectory()}>
@@ -451,11 +516,12 @@ export function SessionHeader() {
                       <Tooltip placement="bottom" value={sessionOperationsText().title}>
                         <Button
                           variant="ghost"
-                          class="titlebar-icon w-8 h-6 p-0 box-border shrink-0"
+                          class="titlebar-icon w-8 xl:w-auto h-6 p-0 xl:px-2 box-border shrink-0"
                           onClick={openOperations}
                           aria-label={sessionOperationsText().title}
                         >
                           <Icon size="small" name="sliders" />
+                          <span class="hidden xl:inline text-11-medium">{sessionOperationsText().title}</span>
                         </Button>
                       </Tooltip>
                     </Show>
@@ -536,6 +602,11 @@ export function SessionHeader() {
 }
 
 type SessionHeaderV2ActionsState = {
+  sessionMenus: { label: string; group: "run" | "planning" | "records"; open: () => void }[]
+  sessionScope: string
+  terminalOpened: boolean
+  terminalLabel: string
+  onTerminalToggle: () => void
   statusVisible: boolean
   statusLabel: string
   reviewLabel: string
@@ -546,26 +617,102 @@ type SessionHeaderV2ActionsState = {
   operationsVisible: boolean
   operationsLabel: string
   onOperationsOpen: () => void
+  executionVisible: boolean
+  executionRunning: boolean
+  executionStepCount: number
+  executionLabel: string
+  onExecutionOpen: () => void
 }
 
 function SessionHeaderV2Actions(props: { state: SessionHeaderV2ActionsState }) {
   const language = useLanguage()
+  const [menu, setMenu] = createStore({ open: false, scope: "" })
+  const groups = ["run", "planning", "records"] as const
+  const groupLabel = (group: (typeof groups)[number]) => language.locale().startsWith("zh")
+    ? { run: "执行与上下文", planning: "目标与调度", records: "协作与记录" }[group]
+    : { run: "Execution and context", planning: "Goals and scheduling", records: "Collaboration and records" }[group]
+  createEffect(() => {
+    if (menu.open && menu.scope !== props.state.sessionScope) setMenu("open", false)
+  })
+  const select = (action: () => void) => {
+    if (menu.scope === props.state.sessionScope) action()
+  }
 
   return (
-    <div class="flex items-center gap-2">
-      <Show when={props.state.operationsVisible}>
-        <TooltipV2 class="shrink-0" placement="bottom" value={props.state.operationsLabel}>
+    <div data-component="session-titlebar-actions" class="flex items-center gap-1">
+      <Show when={props.state.executionVisible}>
+        <TooltipV2 class="shrink-0" placement="bottom" value={props.state.executionLabel}>
           <IconButtonV2
             type="button"
             variant="ghost-muted"
             size="large"
-            class="!w-9 shrink-0"
-            onClick={props.state.onOperationsOpen}
-            aria-label={props.state.operationsLabel}
-            icon={<IconV2 name="settings-gear" />}
+            class="!w-auto min-w-9 shrink-0 gap-1.5 px-2"
+            state={props.state.executionRunning ? "pressed" : undefined}
+            onClick={props.state.onExecutionOpen}
+            aria-label={props.state.executionLabel}
+            icon={
+              <span class="flex items-center gap-1.5">
+                <span
+                  class="size-2 rounded-full bg-v2-icon-icon-muted"
+                  classList={{ "animate-pulse !bg-v2-icon-icon-accent": props.state.executionRunning }}
+                  aria-hidden="true"
+                />
+                <Show when={props.state.executionStepCount > 0}>
+                  <span class="text-[11px] font-[530]">{props.state.executionStepCount}</span>
+                </Show>
+              </span>
+            }
           />
         </TooltipV2>
       </Show>
+      <Show when={props.state.operationsVisible}>
+        <DropdownMenu gutter={4} placement="bottom-end" modal={false} open={menu.open}
+          onOpenChange={(open) => setMenu(open ? { open, scope: props.state.sessionScope } : { open })}>
+          <DropdownMenu.Trigger class="session-titlebar-menu" aria-label={props.state.operationsLabel}
+            title={props.state.operationsLabel}>
+            <span data-slot="session-titlebar-menu-compact" aria-hidden="true">
+              <IconV2 name="settings-gear" size="small" />
+            </span>
+            <span data-slot="session-titlebar-menu-label">{language.locale().startsWith("zh") ? "会话" : "Session"}</span>
+            <IconV2 name="chevron-down" size="small" class="session-titlebar-menu-chevron" />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content class="session-titlebar-actions-menu">
+              <For each={groups}>
+                {(group, index) => <>
+                  <Show when={index() > 0}><DropdownMenu.Separator /></Show>
+                  <DropdownMenu.Group>
+                    <DropdownMenu.GroupLabel>{groupLabel(group)}</DropdownMenu.GroupLabel>
+                    <Show when={group === "run"}>
+                      <DropdownMenu.Item onSelect={() => select(props.state.onExecutionOpen)}>
+                        <DropdownMenu.ItemLabel>{props.state.executionLabel}</DropdownMenu.ItemLabel>
+                      </DropdownMenu.Item>
+                    </Show>
+                    <For each={props.state.sessionMenus.filter((entry) => entry.group === group)}>
+                      {(entry) => <DropdownMenu.Item onSelect={() => select(entry.open)}>
+                        <DropdownMenu.ItemLabel>{entry.label}</DropdownMenu.ItemLabel>
+                      </DropdownMenu.Item>}
+                    </For>
+                  </DropdownMenu.Group>
+                </>}
+              </For>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu>
+      </Show>
+      <TooltipV2 placement="bottom" value={props.state.terminalLabel}>
+        <IconButtonV2
+          type="button"
+          variant="ghost-muted"
+          size="normal"
+          state={props.state.terminalOpened ? "pressed" : undefined}
+          onClick={props.state.onTerminalToggle}
+          aria-label={props.state.terminalLabel}
+          aria-expanded={props.state.terminalOpened}
+          aria-controls="terminal-panel"
+          icon={<IconV2 name="terminal" />}
+        />
+      </TooltipV2>
       <Show when={props.state.statusVisible}>
         <Tooltip placement="bottom" value={props.state.statusLabel}>
           <StatusPopoverV2 />

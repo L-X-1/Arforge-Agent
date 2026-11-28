@@ -12,8 +12,6 @@ import { join, relative, resolve, sep } from "node:path"
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 const DEFAULT_CODE_SUFFIXES = [".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".md"] as const
-const MAX_DETECT_BYTES = 8192
-const TEXT_CHARS = new Set([...Array.from({ length: 0x7f - 0x20 }, (_, index) => index + 0x20), 0x09, 0x0a, 0x0d])
 
 const BINARY_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg",
@@ -122,27 +120,6 @@ function isIgnored(path: string, gitignorePatterns: GitignorePattern[]): boolean
     if (fnmatch(clean, pattern)) ignored = !negated
   }
   return ignored
-}
-
-function isBinaryFile(path: string): boolean {
-  const lower = path.toLowerCase()
-  const dot = lower.lastIndexOf(".")
-  const suffix = dot < 0 ? "" : lower.slice(dot)
-  if (BINARY_EXTENSIONS.has(suffix)) return true
-  let chunk: Buffer
-  try {
-    chunk = readFileSync(path)
-    if (chunk.length > MAX_DETECT_BYTES) chunk = chunk.subarray(0, MAX_DETECT_BYTES)
-  } catch {
-    return true
-  }
-  if (chunk.length === 0) return false
-  if (chunk.includes(0x00)) return true
-  let nonText = 0
-  for (const byte of chunk) {
-    if (!TEXT_CHARS.has(byte)) nonText += 1
-  }
-  return nonText / chunk.length > 0.3
 }
 
 function isTooLarge(path: string, maxBytes: number = MAX_FILE_SIZE_BYTES): boolean {

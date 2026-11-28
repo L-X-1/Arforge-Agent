@@ -8,15 +8,14 @@ import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { Global } from "@arforge-ai/core/global"
 import { Repository } from "@arforge-ai/core/repository"
 import { RepositoryCache } from "@arforge-ai/core/repository-cache"
-import { branch, git, gitRemote } from "./fixture/git"
-import { tmpdir } from "./fixture/tmpdir"
+import { branch, git, withGitRemote } from "./fixture/git"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(Layer.empty)
 
 describe("RepositoryCache", () => {
   it.live("replaces a stale cache directory before cloning", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         const localPath = Repository.cachePath(path.join(fixture.root, "repos"), fixture.reference)
         yield* Effect.promise(async () => {
@@ -34,7 +33,7 @@ describe("RepositoryCache", () => {
   )
 
   it.live("serializes concurrent materialization for the same checkout", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         const cache = yield* RepositoryCache.Service
         const results = yield* Effect.all(
@@ -49,7 +48,7 @@ describe("RepositoryCache", () => {
   )
 
   it.live("replaces an existing checkout whose origin does not match", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         const cache = yield* RepositoryCache.Service
         const initial = yield* cache.ensure({ reference: fixture.reference })
@@ -67,7 +66,7 @@ describe("RepositoryCache", () => {
   )
 
   it.live("keeps branch checkouts isolated from branchless refreshes", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         yield* Effect.promise(() => branch(fixture.source, "feature", "two\n"))
         const cache = yield* RepositoryCache.Service
@@ -89,7 +88,7 @@ describe("RepositoryCache", () => {
   )
 
   it.live("does not mistake an enclosing repository for the cache checkout", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         yield* Effect.promise(() => git(fixture.root, "clone", fixture.remote, path.join(fixture.root, "repos")))
 
@@ -102,7 +101,7 @@ describe("RepositoryCache", () => {
   )
 
   it.live("returns typed validation and clone failures", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         const cache = yield* RepositoryCache.Service
         const invalidRepository = yield* Effect.flip(RepositoryCache.parseRemote("not-a-repo"))
@@ -126,17 +125,6 @@ function cacheLayer(root: string) {
   return AppNodeBuilder.build(RepositoryCache.node, [
     [Global.node, Global.layerWith({ state: path.join(root, "state"), repos: path.join(root, "repos") })],
   ])
-}
-
-function withRemote<A, E, R>(body: (fixture: Awaited<ReturnType<typeof gitRemote>>) => Effect.Effect<A, E, R>) {
-  return Effect.acquireUseRelease(
-    Effect.promise(async () => {
-      const root = await tmpdir()
-      return { root, fixture: await gitRemote(root.path) }
-    }),
-    (input) => body(input.fixture),
-    (input) => Effect.promise(() => input.root[Symbol.asyncDispose]()),
-  )
 }
 
 function read(file: string) {

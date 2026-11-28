@@ -81,7 +81,11 @@ export function homeSessionIndexRefresh(event: Event["type"], connected: boolean
   }
 }
 
-export function createHomeSessionIndexCache(queryClient: QueryClient, server: string) {
+export function createHomeSessionIndexCache(
+  queryClient: QueryClient,
+  server: string,
+  options: { refreshOnReconnect?: boolean } = {},
+) {
   const indexKey = homeSessionIndexKey(server)
   const eventsKey = homeSessionEventsKey(server)
   let connected = false
@@ -119,7 +123,7 @@ export function createHomeSessionIndexCache(queryClient: QueryClient, server: st
     refresh(event: Event["type"]) {
       const result = homeSessionIndexRefresh(event, connected)
       connected = result.connected
-      if (!result.refetch) return
+      if (!result.refetch || (event === "server.connected" && options.refreshOnReconnect === false)) return
       void queryClient.refetchQueries({ queryKey: indexKey, exact: true, type: "active" })
     },
   }

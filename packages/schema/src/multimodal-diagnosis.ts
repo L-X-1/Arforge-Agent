@@ -1,6 +1,7 @@
 export * as MultimodalDiagnosis from "./multimodal-diagnosis"
 
 import { Schema } from "effect"
+import { FrontendDiagnosis } from "./frontend-diagnosis"
 import { NonNegativeInt, PositiveInt, optional } from "./schema"
 
 export const SignalKind = Schema.Literals([
@@ -48,12 +49,17 @@ export const SourceType = Schema.Literals([
 ]).annotate({ identifier: "MultimodalDiagnosis.SourceType" })
 export type SourceType = typeof SourceType.Type
 
+/** Direct UTF-8 file text with no position-changing normalization. */
+export const UTF8FileEngine = "utf8-file"
+
 export const Source = Schema.Struct({
   success: Schema.Boolean,
   type: SourceType,
   path: Schema.String,
   text: Schema.String,
   truncated: Schema.Boolean,
+  /** SHA-256 of the exact UTF-8 text analyzed, including a bounded prefix when truncated. */
+  textSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).pipe(optional),
   error: Schema.String.pipe(optional),
   engine: Schema.String.pipe(optional),
   image: ImageMetadata.pipe(optional),
@@ -72,6 +78,9 @@ export const Result = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   localOnly: Schema.Literal(true),
   modelCalls: Schema.Literal(0),
+  /** `error` is the historical default; frontend and javascript fuse the
+   * former Python validators into this same deterministic read-only tool. */
+  mode: Schema.Literals(["error", "frontend", "javascript"]),
   success: Schema.Boolean,
   path: Schema.String,
   source: Source,
@@ -81,5 +90,6 @@ export const Result = Schema.Struct({
   suggestions: Schema.Array(Schema.String),
   warnings: Schema.Array(Schema.String),
   summary: Summary,
+  frontend: FrontendDiagnosis.Report.pipe(optional),
 }).annotate({ identifier: "MultimodalDiagnosis.Result" })
 export interface Result extends Schema.Schema.Type<typeof Result> {}

@@ -1,18 +1,24 @@
 import { createSimpleContext } from "@arforge-ai/ui/context"
 import { base64Encode } from "@arforge-ai/core/util/encode"
 import { useParams } from "@solidjs/router"
-import { batch, createEffect, createMemo, startTransition } from "solid-js"
+import { batch, createEffect, createMemo, startTransition, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useModels } from "@/context/models"
+import { providerModel, providerModelID, useModels } from "@/context/models"
 import { useSettings } from "@/context/settings"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
-import { hasCustomAgent, resolveAgent } from "./local-agent"
-import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
+import { hasCustomAgent, resolveAgent, resolveAgentSelection } from "./local-agent"
+import {
+  cycleModelVariant,
+  getConfiguredAgentVariant,
+  queuedVariantRestore,
+  resolveModelVariant,
+} from "./model-variant"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 import { useServerSDK } from "./server-sdk"
 import { ScopedKey, type ServerScope } from "@/utils/server-scope"
+import { resolveModelChoice, ModelChoiceError } from "@/components/dialog-select-model-state"
 
 export type ModelKey = { providerID: string; modelID: string; variant?: string }
 
@@ -20,7 +26,11 @@ type State = {
   agent?: string
   model?: ModelKey
   variant?: string | null
+  variantBinding?: { kind: "default" | "prompt" | "queue"; model: ModelKey }
 }
+
+const sameModel = (left: ModelKey | undefined, right: ModelKey | undefined) =>
+  !!left && !!right && left.providerID === right.providerID && left.modelID === right.modelID
 
 type Saved = {
   session: Record<string, State | undefined>
@@ -52,6 +62,9 @@ const clone = (value: State | undefined) => {
   return {
     ...value,
     model: value.model ? { ...value.model } : undefined,
+    variantBinding: value.variantBinding
+      ? { ...value.variantBinding, model: { ...value.variantBinding.model } }
+      : undefined,
   } satisfies State
 }
 
@@ -71,15 +84,29 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const agentsVisible = createMemo(() => settings.visibility.customAgents() || hasCustomAgent(list()))
     const connected = createMemo(() => new Set(providers.connected().map((item) => item.id)))
 
-    const [saved, setSaved, , savedReady] = persisted(
-      {
-        ...Persist.serverWorkspace(serverSDK().scope, sdk().directory, "model-selection", ["model-selection.v1"]),
-        migrate,
-      },
-      createStore<Saved>({
-        session: {},
-      }),
-    )
+    const selectionTarget = createMemo(() => ({ scope: serverSDK().scope, directory: sdk().directory }), undefined, {
+      equals: (previous, next) => previous.scope === next.scope && previous.directory === next.directory,
+    })
+    const selectionPersistence = createMemo(() => {
+      const target = selectionTarget()
+      // Keep the memo's owner so scope changes dispose its resources, but never
+      // subscribe construction to the store snapshot or ready resource it creates.
+      return untrack(() =>
+        persisted(
+          {
+            ...Persist.serverWorkspace(target.scope, target.directory, "model-selection", ["model-selection.v1"]),
+            migrate,
+          },
+          createStore<Saved>({ session: {} }),
+        ),
+      )
+    })
+    const saved = () => selectionPersistence()[0]
+    const saveSession = (session: string, state: State | undefined) =>
+      untrack(() => selectionPersistence()[1]("session", session, state))
+    const savedReady = Object.defineProperty(() => selectionPersistence()[3](), "promise", {
+      get: () => selectionPersistence()[3].promise,
+    }) as (() => boolean) & { readonly promise: Promise<unknown> | undefined }
 
     const [store, setStore] = createStore<{
       current?: string
@@ -99,15 +126,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     const validModel = (model: ModelKey) => {
       const provider = providers.all().get(model.providerID)
-      return !!provider?.models[model.modelID] && connected().has(model.providerID)
-    }
-
-    const firstModel = (...items: Array<() => ModelKey | undefined>) => {
-      for (const item of items) {
-        const model = item()
-        if (!model) continue
-        if (validModel(model)) return model
-      }
+      return !!provider && !!providerModel(provider, model.modelID) && connected().has(model.providerID)
     }
 
     const pickAgent = (name: string | undefined) => {
@@ -127,7 +146,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const scope = createMemo<State | undefined>(() => {
       const session = id()
       if (!session) return store.draft ?? store.promoting
-      return saved.session[session] ?? handoff.get(handoffKey(serverSDK().scope, sdk().directory, session))
+      return saved().session[session] ?? handoff.get(handoffKey(serverSDK().scope, sdk().directory, session))
     })
 
     createEffect(() => {
@@ -137,13 +156,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const key = handoffKey(serverSDK().scope, sdk().directory, session)
       const next = handoff.get(key)
       if (!next) return
-      if (saved.session[session] !== undefined) {
+      if (saved().session[session] !== undefined) {
         handoff.delete(key)
         setStore("promoting", undefined)
         return
       }
 
-      setSaved("session", session, clone(next))
+      saveSession(session, clone(next))
       handoff.delete(key)
       setStore("promoting", undefined)
     })
@@ -151,9 +170,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const configuredModel = () => {
       const configured = sync().data.config.model
       if (!configured) return
-      const [providerID, modelID] = configured.split("/")
-      const model = { providerID, modelID }
-      if (validModel(model)) return model
+      const separator = configured.indexOf("/")
+      if (separator < 1) return
+      return { providerID: configured.slice(0, separator), modelID: configured.slice(separator + 1) }
     }
 
     const recentModel = () => {
@@ -162,38 +181,70 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       }
     }
 
-    const fallback = createMemo<ModelKey | undefined>(() => configuredModel() ?? recentModel())
+    const defaultModel = () => {
+      const value = providers.default()
+      const explicit = value as Record<string, string | undefined>
+      if (explicit.providerID && explicit.modelID) {
+        const model = { providerID: explicit.providerID, modelID: explicit.modelID }
+        if (validModel(model)) return model
+      }
+      for (const [providerID, modelID] of Object.entries(value)) {
+        if (!modelID || providerID === "providerID" || providerID === "modelID") continue
+        const model = { providerID, modelID }
+        if (validModel(model)) return model
+      }
+    }
+
+    const fallback = createMemo<ModelKey | undefined>(() => configuredModel() ?? recentModel() ?? defaultModel())
+
+    const agentSelection = createMemo(() => {
+      const session = id()
+      return resolveAgentSelection(list(), {
+        selected: scope()?.agent,
+        sessionAgent: session ? sync().session.get(session)?.agent : undefined,
+        fallback: agentsVisible() ? store.current : "build",
+      })
+    })
 
     const agent = {
       list,
       visible: agentsVisible,
+      selected: () => agentSelection().selected,
+      unavailable: () => agentSelection().unavailable,
       current() {
-        return pickAgent(agentsVisible() ? (scope()?.agent ?? store.current) : "build")
+        return agentSelection().current
       },
       set(name: string | undefined) {
         const item = pickAgent(name)
-        if (!item) {
+        const selected = item?.name ?? name
+        if (selected === undefined) {
           setStore("current", undefined)
           return
         }
 
         batch(() => {
-          setStore("current", item.name)
+          setStore("current", selected)
           setStore("last", {
             type: "agent",
-            agent: item.name,
-            model: item.model,
-            variant: item.variant ?? null,
+            agent: selected,
+            model: item?.model,
+            variant: item?.variant ?? null,
           })
           const prev = scope()
+          const nextModel = item?.model ?? prev?.model
+          const binding =
+            item?.variant === undefined && sameModel(prev?.variantBinding?.model, nextModel ?? fallback())
+              ? prev?.variantBinding
+              : undefined
           const next = {
-            agent: item.name,
-            model: item.model ?? prev?.model,
-            variant: item.variant ?? prev?.variant,
+            agent: selected,
+            model: nextModel,
+            variant: item?.variant ?? (prev?.variantBinding && !binding ? undefined : prev?.variant),
+            variantBinding: binding,
           } satisfies State
           const session = id()
           if (session) {
-            setSaved("session", session, next)
+            saveSession(session, next)
             return
           }
           setStore("draft", next)
@@ -215,15 +266,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
     }
 
-    const current = () => {
-      const item = firstModel(
-        () => scope()?.model,
-        () => agent.current()?.model,
-        fallback,
-      )
-      if (!item) return
-      return models.find(item)
+    const selectedModelKey = () => scope()?.model ?? agent.current()?.model ?? fallback()
+    const visibleModelKey = () => {
+      const selected = selectedModelKey()
+      if (!selected) return
+      const provider = providers.all().get(selected.providerID)
+      return provider ? { ...selected, modelID: providerModelID(provider, selected.modelID) } : selected
     }
+    const selectionScope = () => ScopedKey.from(serverSDK().scope, sdk().directory, id() ?? "__draft__")
+    const current = () => resolveModelChoice(selectedModelKey(), validModel, models.find)
 
     const configured = () => {
       const item = agent.current()
@@ -235,7 +286,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
     }
 
-    const selected = () => scope()?.variant
+    const variantBinding = () => {
+      const binding = scope()?.variantBinding
+      return sameModel(binding?.model, selectedModelKey()) ? binding : undefined
+    }
+    const selected = () => {
+      const state = scope()
+      return state?.variantBinding && !variantBinding() ? undefined : state?.variant
+    }
 
     const snapshot = () => {
       const model = current()
@@ -243,6 +301,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         agent: agent.current()?.name,
         model: model ? { providerID: model.provider.id, modelID: model.id } : undefined,
         variant: selected(),
+        variantBinding: variantBinding(),
       } satisfies State
     }
 
@@ -254,7 +313,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       const session = id()
       if (session) {
-        setSaved("session", session, state)
+        saveSession(session, state)
         return
       }
       setStore("draft", state)
@@ -283,22 +342,25 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         if (!entry) return
         model.set({ providerID: entry.provider.id, modelID: entry.id })
       },
-      set(item: ModelKey | undefined, options?: { recent?: boolean }) {
-        startTransition(() =>
-          batch(() => {
-            setStore("last", {
-              type: "model",
-              agent: agent.current()?.name,
-              model: item ?? null,
-              variant: selected(),
-            })
-            write({ model: item })
-            if (!item) return
-            models.setVisibility(item, true)
-            if (!options?.recent) return
-            models.recent.push(item)
-          }),
-        )
+      set(item: ModelKey | undefined, options?: { recent?: boolean; restoring?: boolean }) {
+        batch(() => {
+          setStore("last", {
+            type: "model",
+            agent: agent.current()?.name,
+            model: item ?? null,
+            variant: selected(),
+          })
+          const bound = scope()?.variantBinding
+          write(
+            bound && !sameModel(bound.model, item)
+              ? { model: item, variant: undefined, variantBinding: undefined }
+              : { model: item },
+          )
+          if (!item || options?.restoring) return
+          models.setVisibility(item, true)
+          if (!options?.recent) return
+          models.recent.push(item)
+        })
       },
       visible(item: ModelKey) {
         return models.visible(item)
@@ -310,9 +372,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         configured,
         selected,
         current() {
+          const choice = this.selected()
+          if (choice === null && variantBinding()) return undefined
           const resolved = resolveModelVariant({
             variants: this.list(),
-            selected: this.selected(),
+            selected: choice,
             configured: this.configured(),
           })
           if (resolved) return resolved
@@ -326,18 +390,25 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           if (!item?.variants) return []
           return Object.keys(item.variants)
         },
-        set(value: string | undefined) {
+        set(value: string | undefined, options?: { restoring?: boolean }) {
           startTransition(() =>
             batch(() => {
               const model = current()
+              const key = model ? { providerID: model.provider.id, modelID: model.id } : null
               setStore("last", {
                 type: "variant",
                 agent: agent.current()?.name,
-                model: model ? { providerID: model.provider.id, modelID: model.id } : null,
+                model: key,
                 variant: value ?? null,
               })
-              write({ variant: value ?? null })
-              if (model) {
+              write({
+                variant: value ?? null,
+                variantBinding:
+                  key && (options?.restoring || value === undefined)
+                    ? { kind: options?.restoring ? "prompt" : "default", model: key }
+                    : undefined,
+              })
+              if (model && !options?.restoring) {
                 models.variant.set({ providerID: model.provider.id, modelID: model.id }, value ?? undefined)
               }
             }),
@@ -357,12 +428,55 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
     }
 
+    const queueVariant = (queued: ModelKey) => {
+      return queuedVariantRestore({
+        queued,
+        current: selectedModelKey(),
+        currentVariant: model.variant.current(),
+        supported: model.variant.list(),
+        explicit: variantBinding()?.kind === "default" && selected() === null,
+      })
+    }
+
     const result = {
       slug: createMemo(() => base64Encode(sdk().directory)),
       model,
       agent,
+      // Local selection is a next-submit binding. It never edits an in-flight
+      // request, durable queue entry, or the configured new-session default.
+      modelSelection: {
+        key: visibleModelKey,
+        scope: selectionScope,
+        ready: savedReady,
+        unavailable() {
+          const key = visibleModelKey()
+          if (!key) return
+          const provider = providers.all().get(key.providerID)
+          if (!provider) return "provider" as const
+          if (!connected().has(key.providerID)) return "disconnected" as const
+          if (!providerModel(provider, key.modelID)) return "removed" as const
+        },
+        select(item: ModelKey, expectedScope: string) {
+          if (selectionScope() !== expectedScope) throw new ModelChoiceError("scope-changed")
+          if (!savedReady() || !models.ready() || !validModel(item)) throw new ModelChoiceError("unavailable")
+          model.set(item, { recent: false })
+        },
+      },
       session: {
         ready: savedReady,
+        queueVariant,
+        restoreQueueVariant(queued: ModelKey | undefined) {
+          if (!id() || !savedReady()) return
+          // A previous editor's automatic restoration is not a new user choice.
+          if (scope()?.variantBinding?.kind === "queue") write({ variant: undefined, variantBinding: undefined })
+          if (!queued?.variant) return
+          const result = queueVariant(queued)
+          if (result.status !== "restore") return
+          // Queue restoration belongs to this Session. It must not remember a
+          // new global per-model preset or change other/new Session defaults.
+          const model = { providerID: queued.providerID, modelID: queued.modelID }
+          write({ model, variant: result.variant, variantBinding: { kind: "queue", model } })
+        },
         reset() {
           setStore({ draft: undefined, promoting: undefined })
         },
@@ -373,7 +487,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           handoff.set(key, next)
 
           if (dir === sdk().directory) {
-            setSaved("session", session, next)
+            saveSession(session, next)
           }
 
           setStore("promoting", next)
@@ -383,11 +497,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           const session = id()
           if (!session) return
           if (msg.sessionID !== session) return
-          if (saved.session[session] !== undefined) return
+          if (saved().session[session] !== undefined) return
           if (handoff.has(handoffKey(serverSDK().scope, sdk().directory, session))) return
 
-          setSaved("session", session, {
-            agent: msg.agent,
+          saveSession(session, {
+            agent: msg.agent || undefined,
             model: msg.model,
             variant: msg.model?.variant ?? null,
           })

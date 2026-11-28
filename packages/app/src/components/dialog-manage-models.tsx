@@ -116,7 +116,7 @@ export const DialogManageModels: Component = () => {
   )
 }
 
-export const DialogManageModelsV2: Component = () => {
+export const DialogManageModelsV2: Component<{ onCloseAutoFocus?: (event: Event) => void }> = (props) => {
   const local = useLocal()
   const language = useLanguage()
   const dialog = useDialog()
@@ -154,7 +154,12 @@ export const DialogManageModelsV2: Component = () => {
   })
 
   return (
-    <DialogV2 size="large" variant="settings" class="settings-v2-manage-models-dialog">
+    <DialogV2
+      size="large"
+      variant="settings"
+      class="settings-v2-manage-models-dialog"
+      onCloseAutoFocus={props.onCloseAutoFocus}
+    >
       <DialogHeader hideClose={true} closeLabel={language.t("common.close")}>
         <DialogTitleGroup
           title={language.t("dialog.model.manage")}

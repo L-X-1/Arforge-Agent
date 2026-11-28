@@ -1,5 +1,5 @@
 import type { JSX } from "solid-js"
-import { Show, createEffect, onCleanup } from "solid-js"
+import { Show, createEffect, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useSortable } from "@dnd-kit/solid/sortable"
 import { IconButton } from "@arforge-ai/ui/icon-button"
@@ -11,11 +11,14 @@ import { isDefaultTitle as isDefaultTerminalTitle } from "@/context/terminal-tit
 import { useTerminal, type LocalPTY } from "@/context/terminal"
 import { useLanguage } from "@/context/language"
 import { focusTerminalById } from "@/pages/session/helpers"
+import { terminalPanelOperationPending, type TerminalPanelAction } from "@/pages/session/terminal-panel-operations"
 
 export function SortableTerminalTabV2(props: {
   terminal: LocalPTY
   index: () => number
   newLayout: boolean
+  directory?: string
+  connection?: "connecting" | "connected" | "error"
   onClose?: () => void
 }): JSX.Element {
   const terminal = useTerminal()
@@ -36,8 +39,12 @@ export function SortableTerminalTabV2(props: {
     blurEnabled: false,
   })
   let input: HTMLInputElement | undefined
+  let tabTrigger: HTMLElement | undefined
   let blurFrame: number | undefined
   let editRequested = false
+  let disposed = false
+  const busy = (action: TerminalPanelAction) =>
+    terminalPanelOperationPending(terminal.pending, action, props.terminal.id)
 
   const isDefaultTitle = () => {
     const number = props.terminal.titleNumber
@@ -55,12 +62,21 @@ export function SortableTerminalTabV2(props: {
     return language.t("terminal.title")
   }
 
-  const close = () => {
-    const count = terminal.all().length
-    void terminal.close(props.terminal.id)
-    if (count === 1) {
-      props.onClose?.()
-    }
+  const connectionLabel = () => {
+    const chinese = language.locale().startsWith("zh")
+    if (terminal.pending("close", props.terminal.id)) return chinese ? "关闭中" : "Closing"
+    if (terminal.pending("clone", props.terminal.id)) return chinese ? "恢复中" : "Recovering"
+    if (props.connection === "connected") return chinese ? "已连接" : "Connected"
+    if (props.connection === "error") return chinese ? "连接失败" : "Connection failed"
+    if (props.connection === "connecting") return chinese ? "连接中" : "Connecting"
+    return undefined
+  }
+
+  const close = async () => {
+    if (busy("close")) return
+    const ops = terminal.bind()
+    await ops.close(props.terminal.id)
+    if (!disposed && terminal.all().length === 0) props.onClose?.()
   }
 
   const focus = () => {
@@ -79,30 +95,61 @@ export function SortableTerminalTabV2(props: {
       e.preventDefault()
     }
 
+    if (busy("rename")) return
+    // Renaming is the newer focus intent. A terminal selected by the first
+    // click may still be mounting; it must not blur this editor when ready.
+    terminal.cancelFocus()
     setStore("blurEnabled", false)
     setStore("title", props.terminal.title)
     setStore("editing", true)
   }
 
-  const save = () => {
-    if (!store.blurEnabled) return
-
-    const value = store.title.trim()
-    if (value && value !== props.terminal.title) {
-      terminal.update({ id: props.terminal.id, title: value })
+  const restoreRenameFocus = (target: HTMLElement | undefined) => {
+    if (!target?.isConnected) return
+    const doc = target.ownerDocument
+    const active = doc.activeElement
+    if (!active || active === doc.body || active === doc.documentElement || active === input) {
+      target.focus({ preventScroll: true })
     }
+  }
+
+  const finishRename = (returnFocus: boolean) => {
+    // Removing the focused input can fire blur before its handlers detach.
+    setStore("blurEnabled", false)
     setStore("editing", false)
+    if (returnFocus) restoreRenameFocus(tabTrigger)
+  }
+
+  const save = async (returnFocus = false) => {
+    if (!store.blurEnabled || busy("rename")) return
+    const value = store.title.trim()
+    if (!value || value === props.terminal.title) {
+      finishRename(returnFocus)
+      return
+    }
+    const id = props.terminal.id
+    const ops = terminal.bind()
+    setStore("blurEnabled", false)
+    await ops.update({ id, title: value })
+    if (disposed) return
+    if (props.terminal.id === id && props.terminal.title === value) finishRename(returnFocus)
+    else {
+      setStore("blurEnabled", true)
+      if (returnFocus) restoreRenameFocus(input)
+    }
   }
 
   const keydown = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === "Enter") {
       e.preventDefault()
-      save()
+      void save(true)
       return
     }
     if (e.key === "Escape") {
       e.preventDefault()
-      setStore("editing", false)
+      e.stopPropagation()
+      finishRename(true)
     }
   }
 
@@ -112,19 +159,21 @@ export function SortableTerminalTabV2(props: {
     setStore("menuOpen", true)
   }
 
-  createEffect(() => {
-    if (!store.editing) return
-    if (!input) return
-    input.focus()
-    input.select()
-    if (blurFrame !== undefined) cancelAnimationFrame(blurFrame)
-    blurFrame = requestAnimationFrame(() => {
-      blurFrame = undefined
-      setStore("blurEnabled", true)
-    })
-  })
+  createEffect(
+    on(() => store.editing, (editing) => {
+      if (!editing || !input) return
+      input.focus()
+      input.select()
+      if (blurFrame !== undefined) cancelAnimationFrame(blurFrame)
+      blurFrame = requestAnimationFrame(() => {
+        blurFrame = undefined
+        if (store.editing) setStore("blurEnabled", true)
+      })
+    }),
+  )
 
   onCleanup(() => {
+    disposed = true
     if (blurFrame === undefined) return
     cancelAnimationFrame(blurFrame)
   })
@@ -132,7 +181,7 @@ export function SortableTerminalTabV2(props: {
   return (
     <div
       ref={sortable.ref}
-      class="outline-none focus:outline-none focus-visible:outline-none"
+      data-slot="terminal-sortable-tab"
       classList={{
         "h-full flex items-center": props.newLayout,
         "h-full": !props.newLayout,
@@ -143,6 +192,7 @@ export function SortableTerminalTabV2(props: {
         fallback={
           <div class="relative h-full">
             <Tabs.Trigger
+              ref={(element: HTMLButtonElement) => (tabTrigger = element)}
               value={props.terminal.id}
               onClick={focus}
               onMouseDown={(e) => e.preventDefault()}
@@ -159,6 +209,7 @@ export function SortableTerminalTabV2(props: {
                     e.stopPropagation()
                     close()
                   }}
+                  disabled={busy("close")}
                   aria-label={language.t("terminal.close")}
                 />
               }
@@ -172,9 +223,11 @@ export function SortableTerminalTabV2(props: {
                 <input
                   ref={input}
                   type="text"
+                  disabled={busy("rename")}
+                  aria-busy={busy("rename")}
                   value={store.title}
                   onInput={(e) => setStore("title", e.currentTarget.value)}
-                  onBlur={save}
+                  onBlur={() => void save()}
                   onKeyDown={keydown}
                   onMouseDown={(e) => e.stopPropagation()}
                   class="bg-transparent border-none outline-none text-sm min-w-0 flex-1"
@@ -196,11 +249,11 @@ export function SortableTerminalTabV2(props: {
                     requestAnimationFrame(() => edit())
                   }}
                 >
-                  <DropdownMenu.Item onSelect={() => (editRequested = true)}>
+                  <DropdownMenu.Item disabled={busy("rename")} onSelect={() => (editRequested = true)}>
                     <Icon name="edit" class="w-4 h-4 mr-2" />
                     {language.t("common.rename")}
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={close}>
+                  <DropdownMenu.Item disabled={busy("close")} onSelect={close}>
                     <Icon name="close" class="w-4 h-4 mr-2" />
                     {language.t("common.close")}
                   </DropdownMenu.Item>
@@ -213,6 +266,7 @@ export function SortableTerminalTabV2(props: {
         <MenuV2.Context>
           <MenuV2.Context.Trigger class="relative" as="div">
             <Tabs.Trigger
+              ref={(element: HTMLButtonElement) => (tabTrigger = element)}
               value={props.terminal.id}
               onMouseDown={(e) => {
                 // Switch on mousedown to shave the press-release delay off tab switches.
@@ -234,6 +288,7 @@ export function SortableTerminalTabV2(props: {
                     e.stopPropagation()
                     close()
                   }}
+                  disabled={busy("close")}
                   aria-label={language.t("terminal.close")}
                 />
               }
@@ -243,20 +298,36 @@ export function SortableTerminalTabV2(props: {
               <span
                 class="truncate"
                 data-slot="terminal-tab-title"
+                title={[label(), props.directory, connectionLabel()].filter(Boolean).join(" · ")}
                 onDblClick={edit}
                 classList={{ invisible: store.editing }}
               >
                 {label()}
               </span>
+              <Show when={connectionLabel()}>
+                {(status) => (
+                  <span
+                    data-slot="terminal-tab-connection"
+                    data-state={props.connection}
+                    role="status"
+                    class="ml-1 shrink-0 text-[12px] text-v2-text-text-muted"
+                    title={props.directory}
+                  >
+                    {status()}
+                  </span>
+                )}
+              </Show>
             </Tabs.Trigger>
             <Show when={store.editing}>
               <div class="absolute inset-0 flex items-center bg-v2-background-bg-layer-01 z-10 pointer-events-auto rounded-[6px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-muted)] px-2">
                 <input
                   ref={input}
                   type="text"
+                  disabled={busy("rename")}
+                  aria-busy={busy("rename")}
                   value={store.title}
                   onInput={(e) => setStore("title", e.currentTarget.value)}
-                  onBlur={save}
+                  onBlur={() => void save()}
                   onKeyDown={keydown}
                   onMouseDown={(e) => e.stopPropagation()}
                   class="bg-transparent border-none outline-none min-w-0 flex-1 p-0 text-[13px] leading-4 tracking-[-0.04px] text-v2-text-text-base [font-weight:440] [font-variation-settings:'slnt'_0] [font-variant-numeric:tabular-nums]"
@@ -273,8 +344,12 @@ export function SortableTerminalTabV2(props: {
                 requestAnimationFrame(() => edit())
               }}
             >
-              <MenuV2.Item onSelect={() => (editRequested = true)}>{language.t("common.rename")}</MenuV2.Item>
-              <MenuV2.Item onSelect={close}>{language.t("common.close")}</MenuV2.Item>
+              <MenuV2.Item disabled={busy("rename")} onSelect={() => (editRequested = true)}>
+                {language.t("common.rename")}
+              </MenuV2.Item>
+              <MenuV2.Item disabled={busy("close")} onSelect={close}>
+                {language.t("common.close")}
+              </MenuV2.Item>
             </MenuV2.Context.Content>
           </MenuV2.Context.Portal>
         </MenuV2.Context>

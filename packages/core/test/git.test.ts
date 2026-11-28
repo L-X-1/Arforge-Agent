@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { Git } from "@arforge-ai/core/git"
 import { AbsolutePath, RelativePath } from "@arforge-ai/core/schema"
-import { branch, commit, gitRemote } from "./fixture/git"
+import { branch, commit, withGitRemote } from "./fixture/git"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -14,7 +14,7 @@ const it = testEffect(LayerNode.compile(Git.node))
 
 describe("Git", () => {
   it.live("clones a remote and reads checkout metadata", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         const git = yield* Git.Service
         const target = AbsolutePath.make(path.join(fixture.root, "checkout"))
@@ -33,7 +33,7 @@ describe("Git", () => {
   )
 
   it.live("fetches, checks out, and resets remote changes", () =>
-    withRemote((fixture) =>
+    withGitRemote((fixture) =>
       Effect.gen(function* () {
         const git = yield* Git.Service
         const target = AbsolutePath.make(path.join(fixture.root, "checkout"))
@@ -55,28 +55,14 @@ describe("Git", () => {
   )
 })
 
-function withRemote<A, E, R>(body: (fixture: Awaited<ReturnType<typeof gitRemote>>) => Effect.Effect<A, E, R>) {
-  return Effect.acquireUseRelease(
-    Effect.promise(async () => {
-      const root = await tmpdir()
-      return { root, fixture: await gitRemote(root.path) }
-    }),
-    (input) => body(input.fixture),
-    (input) => Effect.promise(() => input.root[Symbol.asyncDispose]()),
-  )
-}
-
 function read(file: string) {
   return Effect.promise(() => fs.readFile(file, "utf8")).pipe(Effect.map((content) => content.replace(/\r\n/g, "\n")))
 }
 
-async function initRepo(directory: string) {
-  await $`git init`.cwd(directory).quiet()
-  await $`git config core.fsmonitor false`.cwd(directory).quiet()
-  await $`git config commit.gpgsign false`.cwd(directory).quiet()
-  await $`git config user.email test@arforge.test`.cwd(directory).quiet()
-  await $`git config user.name Test`.cwd(directory).quiet()
-  await $`git commit --allow-empty -m root`.cwd(directory).quiet()
+async function commitFixture(directory: string) {
+  await $`git -c core.fsmonitor=false -c commit.gpgsign=false -c user.email=test@arforge.test -c user.name=Test commit --allow-empty -m root`
+    .cwd(directory)
+    .quiet()
 }
 
 describe("Git worktrees", () => {
@@ -86,7 +72,10 @@ describe("Git worktrees", () => {
         Effect.promise(() => tmpdir()),
         (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
       )
-      yield* Effect.promise(() => initRepo(root.path))
+      yield* Effect.promise(async () => {
+        await $`git init --template=`.cwd(root.path).quiet()
+        await commitFixture(root.path)
+      })
       const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(root.path)))
       const worktree = AbsolutePath.make(`${root.path}-git-worktree`)
       yield* Effect.addFinalizer(() =>
@@ -118,12 +107,12 @@ describe("Git trees", () => {
         (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
       )
       yield* Effect.promise(async () => {
-        await initRepo(root.path)
+        await $`git init --template=`.cwd(root.path).quiet()
         await fs.mkdir(path.join(root.path, "scope"))
         await fs.writeFile(path.join(root.path, "scope", "tracked.txt"), "one\n")
         await fs.writeFile(path.join(root.path, "outside.txt"), "outside\n")
-        await $`git add .`.cwd(root.path).quiet()
-        await $`git commit -m initial`.cwd(root.path).quiet()
+        await $`git -c core.fsmonitor=false add .`.cwd(root.path).quiet()
+        await commitFixture(root.path)
       })
       const git = yield* Git.Service
       const source = yield* git.repo.discover(AbsolutePath.make(root.path))

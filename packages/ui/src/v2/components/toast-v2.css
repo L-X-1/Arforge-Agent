@@ -1,6 +1,7 @@
 [data-component="toast-v2-region"] {
+  --toast-v2-resting-bottom: 48px;
   position: fixed;
-  bottom: 48px;
+  bottom: var(--toast-v2-resting-bottom);
   right: 32px;
   z-index: 1000;
   display: flex;

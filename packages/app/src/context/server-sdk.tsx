@@ -3,7 +3,7 @@ import type { Event } from "@arforge-ai/sdk/v2/client"
 import { createSimpleContext } from "@arforge-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import { type Accessor, batch, createMemo, createResource, onCleanup, onMount } from "solid-js"
+import { type Accessor, batch, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js"
 import {
   createApiForServer,
   createOperationsApiForServer,
@@ -19,20 +19,32 @@ import { useGlobal } from "./global"
 import { ServerScope } from "@/utils/server-scope"
 import { detectServerProtocol, type ServerProtocol } from "@/utils/server-protocol"
 import { createCompatibleApi, type CompatibleApi } from "@/utils/server-compat"
+import type { CurrentServerEvent } from "./server-session-native-reducer"
 
 const isAbortError = (error: unknown) =>
   error !== null && typeof error === "object" && "name" in error && error.name === "AbortError"
 
 const isStreamClosed = (error: unknown, signal?: AbortSignal) => isAbortError(error) || signal?.aborted === true
-export type ServerEvent = Event & { current?: ArforgeEvent }
+export type ServerEvent = Event & { current?: CurrentServerEvent }
 type QueuedServerEvent = { directory: string; payload: ServerEvent }
 type CurrentDelta = Extract<
-  ArforgeEvent,
-  { type: "session.text.delta" | "session.reasoning.delta" | "session.tool.input.delta" | "session.compaction.delta" }
+  CurrentServerEvent,
+  {
+    type:
+      | "session.text.delta"
+      | "session.reasoning.delta"
+      | "session.tool.input.delta"
+      | "session.compaction.delta"
+      | "session.next.text.delta"
+      | "session.next.reasoning.delta"
+      | "session.next.tool.input.delta"
+      | "session.next.compaction.delta"
+  }
 >
 
-export function adaptServerEvent(event: ArforgeEvent): ServerEvent {
+export function adaptServerEvent(event: CurrentServerEvent): ServerEvent {
   if (event.type === "permission.v2.asked") {
+    const data = event.data as typeof event.data & { readonly requiresHumanConfirmation?: unknown }
     return {
       id: event.id,
       type: "permission.asked",
@@ -43,6 +55,7 @@ export function adaptServerEvent(event: ArforgeEvent): ServerEvent {
         patterns: event.data.resources,
         always: event.data.save ?? [],
         metadata: event.data.metadata ?? {},
+        requiresHumanConfirmation: data.requiresHumanConfirmation === true,
         tool:
           event.data.source?.type === "tool"
             ? { messageID: event.data.source.messageID, callID: event.data.source.callID }
@@ -60,6 +73,26 @@ export function adaptServerEvent(event: ArforgeEvent): ServerEvent {
   if (event.type === "question.v2.rejected")
     return { id: event.id, type: "question.rejected", properties: event.data, current: event } as ServerEvent
   return { id: event.id, type: event.type, properties: event.data, current: event } as ServerEvent
+}
+
+/**
+ * Dual-protocol servers publish current events through the legacy global
+ * stream as `{ type, properties }`. Normalize those V2 event names before
+ * the legacy reducers see them, just as the current stream does.
+ */
+export function adaptLegacyServerEvent(event: Event): ServerEvent {
+  const raw = event as Event & { id: string; type: string; properties: unknown }
+  if (raw.type.startsWith("session.next.") || raw.type === "agent.run.state-changed")
+    return adaptServerEvent({ id: raw.id, type: raw.type, data: raw.properties } as CurrentServerEvent)
+  if (
+    raw.type !== "permission.v2.asked" &&
+    raw.type !== "permission.v2.replied" &&
+    raw.type !== "question.v2.asked" &&
+    raw.type !== "question.v2.replied" &&
+    raw.type !== "question.v2.rejected"
+  )
+    return event as ServerEvent
+  return adaptServerEvent({ id: raw.id, created: Date.now(), type: raw.type, data: raw.properties } as ArforgeEvent)
 }
 
 const coalescedKey = (event: QueuedServerEvent) => {
@@ -97,7 +130,7 @@ export function coalesceServerEvents(events: QueuedServerEvent[]) {
       ) {
         const fragment = currentDeltaFragment(prior) + currentDeltaFragment(current)
         const data =
-          current.type === "session.compaction.delta"
+          current.type === "session.compaction.delta" || current.type === "session.next.compaction.delta"
             ? { ...current.data, text: fragment }
             : { ...current.data, delta: fragment }
         output[output.length - 1] = {
@@ -144,8 +177,12 @@ export function coalesceServerEvents(events: QueuedServerEvent[]) {
   return output
 }
 
-function currentDelta(event: ArforgeEvent | undefined): CurrentDelta | undefined {
+function currentDelta(event: CurrentServerEvent | undefined): CurrentDelta | undefined {
   if (
+    event?.type === "session.next.text.delta" ||
+    event?.type === "session.next.reasoning.delta" ||
+    event?.type === "session.next.tool.input.delta" ||
+    event?.type === "session.next.compaction.delta" ||
     event?.type === "session.text.delta" ||
     event?.type === "session.reasoning.delta" ||
     event?.type === "session.tool.input.delta" ||
@@ -155,14 +192,22 @@ function currentDelta(event: ArforgeEvent | undefined): CurrentDelta | undefined
 }
 
 function currentDeltaKey(event: CurrentDelta) {
-  if (event.type === "session.tool.input.delta")
+  if (event.type === "session.next.text.delta")
+    return `${event.type}:${event.data.sessionID}:${event.data.assistantMessageID}:${event.data.textID}`
+  if (event.type === "session.next.reasoning.delta")
+    return `${event.type}:${event.data.sessionID}:${event.data.assistantMessageID}:${event.data.reasoningID}`
+  if (event.type === "session.next.compaction.delta")
+    return `${event.type}:${event.data.sessionID}:${event.data.messageID}`
+  if (event.type === "session.tool.input.delta" || event.type === "session.next.tool.input.delta")
     return `${event.type}:${event.data.sessionID}:${event.data.assistantMessageID}:${event.data.callID}`
   if (event.type === "session.compaction.delta") return `${event.type}:${event.data.sessionID}`
   return `${event.type}:${event.data.sessionID}:${event.data.assistantMessageID}:${event.data.ordinal}`
 }
 
 function currentDeltaFragment(event: CurrentDelta) {
-  return event.type === "session.compaction.delta" ? event.data.text : event.data.delta
+  return event.type === "session.compaction.delta" || event.type === "session.next.compaction.delta"
+    ? event.data.text
+    : event.data.delta
 }
 
 export function resumeStreamAfterPageShow(event: PageTransitionEvent, start: () => unknown) {
@@ -185,6 +230,7 @@ type ServerSDKBase = {
     on: ServerEventEmitter["on"]
     listen: ServerEventEmitter["listen"]
     start: () => Promise<void> | undefined
+    connectionGeneration: Accessor<number>
   }
   createClient: (
     opts: Omit<Parameters<typeof createSdkForServer>[0], "server" | "fetch">,
@@ -220,6 +266,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
   const emitter = createGlobalEmitter<{
     [key: string]: ServerEvent
   }>()
+  const [connectionGeneration, setConnectionGeneration] = createSignal(0)
 
   type Queued = QueuedServerEvent
   const FLUSH_FRAME_MS = 16
@@ -245,7 +292,12 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
     last = Date.now()
     const output = coalesceServerEvents(events)
     batch(() => {
-      output.forEach((event) => emitter.emit(event.directory, event.payload))
+      for (const event of output) {
+        if (event.directory === "global" && event.payload.type === "server.connected") {
+          setConnectionGeneration((generation) => generation + 1)
+        }
+        emitter.emit(event.directory, event.payload)
+      }
     })
 
     buffer.length = 0
@@ -290,7 +342,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
             const legacy = "payload" in event
             if (legacy && event.payload.type === "sync") continue
             const directory = legacy ? (event.directory ?? "global") : (event.location?.directory ?? "global")
-            const payload = legacy ? (event.payload as Event) : adaptServerEvent(event)
+            const payload = legacy ? adaptLegacyServerEvent(event.payload as Event) : adaptServerEvent(event)
             if (enqueueServerEvent(queue, { directory, payload })) schedule()
 
             if (Date.now() - yielded < STREAM_YIELD_MS) continue
@@ -354,7 +406,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
       throwOnError: true,
       directory,
     })
-  const api = createCompatibleApi({ protocol, current: currentApi, legacy })
+  const api = createCompatibleApi({ protocol, current: currentApi, legacy, scope })
 
   return {
     server,
@@ -370,6 +422,7 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
       on: emitter.on.bind(emitter),
       listen: emitter.listen.bind(emitter),
       start,
+      connectionGeneration,
     },
     createClient(opts: Omit<Parameters<typeof createSdkForServer>[0], "server" | "fetch">) {
       return createSdkForServer({
@@ -401,11 +454,14 @@ export const { use: useServerSDK, provider: ServerSDKProvider } = createSimpleCo
     const language = useLanguage()
     const server = useServer()
 
-    return createMemo<ServerSDK>(() => {
+    let alive = true
+    onCleanup(() => { alive = false })
+    const accessor = createMemo<ServerSDK>(() => {
       const conn = props.server?.() ?? server.current
       if (!conn) throw new Error(language.t("error.serverSDK.noServerAvailable"))
       return global.ensureServerCtx(conn).sdk
     })
+    return Object.assign(accessor, { isAlive: () => alive })
   },
 })
 
@@ -434,6 +490,7 @@ function createDirSdkContext(directory: string, serverSDK: ServerSDKBase) {
   return {
     scope: serverSDK.scope,
     protocol: serverSDK.protocol,
+    connectionGeneration: serverSDK.event.connectionGeneration,
     directory,
     client,
     api: createCompatibleApi({
@@ -441,6 +498,7 @@ function createDirSdkContext(directory: string, serverSDK: ServerSDKBase) {
       current: serverSDK.currentApi,
       legacy: (next) => serverSDK.createClient({ directory: next ?? directory, throwOnError: true }),
       directory,
+      scope: serverSDK.scope,
     }),
     event: emitter,
     get url() {

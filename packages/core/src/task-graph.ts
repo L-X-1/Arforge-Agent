@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { TaskGraph } from "@arforge-ai/schema/task-graph"
 import { Database } from "./database/database"
+import { usesPostgres } from "./database/dialect"
 import { makeGlobalNode, makeLocationNode } from "./effect/app-node"
 import { EventV2 } from "./event"
 import { SessionSchema } from "./session/schema"
@@ -29,7 +30,7 @@ export const Page = TaskGraph.Page
 export type Page = TaskGraph.Page
 export const Event = TaskGraph.Event
 
-const MaximumPerSession = 512
+const MaximumPerSession = TaskGraph.MaximumPerSession
 const MaximumRelations = 64
 const MaximumMetadataKeys = 32
 const MaximumMetadataBytes = 8_192
@@ -44,6 +45,11 @@ export class StaleRevisionError extends Schema.TaggedErrorClass<StaleRevisionErr
   taskID: ID,
   expectedRevision: Schema.Int,
   actualRevision: Schema.Int,
+}) {}
+
+export class ClearConflictError extends Schema.TaggedErrorClass<ClearConflictError>()("TaskGraph.ClearConflictError", {
+  sessionID: SessionSchema.ID,
+  protectedTaskIDs: Schema.Array(ID).pipe(Schema.optional),
 }) {}
 
 export class NameConflictError extends Schema.TaggedErrorClass<NameConflictError>()("TaskGraph.NameConflictError", {
@@ -187,6 +193,10 @@ export interface Interface {
     readonly sessionID: SessionSchema.ID
     readonly terminalOnly?: boolean
   }) => Effect.Effect<number>
+  readonly clearConfirmed: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly tasks: TaskGraph.ConfirmedClearTargets
+  }) => Effect.Effect<number, ClearConflictError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@arforge/v2/TaskGraph") {}
@@ -200,21 +210,15 @@ const layer = Layer.effect(
     const guard = yield* Guard
 
     const load = Effect.fn("TaskGraph.load")(function* (sessionID: SessionSchema.ID) {
-      const [tasks, edges] = yield* Effect.all([
-        db
-          .select()
-          .from(TaskGraphTable)
-          .where(eq(TaskGraphTable.session_id, sessionID))
-          .orderBy(asc(TaskGraphTable.time_created), asc(TaskGraphTable.id))
-          .all()
-          .pipe(Effect.orDie),
-        db
-          .select()
-          .from(TaskGraphEdgeTable)
-          .where(eq(TaskGraphEdgeTable.session_id, sessionID))
-          .all()
-          .pipe(Effect.orDie),
-      ])
+      // Read revisions before edges so a changed edge cannot be paired with a newer revision and an older graph.
+      const tasks = yield* db
+        .select()
+        .from(TaskGraphTable)
+        .where(eq(TaskGraphTable.session_id, sessionID))
+        .orderBy(asc(TaskGraphTable.time_created), asc(TaskGraphTable.id))
+        .all()
+        .pipe(Effect.orDie)
+      const edges = yield* readEdges(db, sessionID).pipe(Effect.orDie)
       return assemble(tasks, edges)
     })
 
@@ -301,6 +305,7 @@ const layer = Layer.effect(
       const stored = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockTaskTopology(tx, input.sessionID)
             const all = yield* tx
               .select({ id: TaskGraphTable.id })
               .from(TaskGraphTable)
@@ -338,6 +343,7 @@ const layer = Layer.effect(
                 .insert(TaskGraphEdgeTable)
                 .values(blockedBy.map((blockerID) => ({ session_id: input.sessionID, blocker_id: blockerID, blocked_id: id })))
                 .run()
+            yield* advanceRelatedRevisions(tx, input.sessionID, blockedBy)
             return row
           }),
         )
@@ -372,6 +378,7 @@ const layer = Layer.effect(
       const row = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockTaskTopology(tx, input.sessionID)
             const current = yield* tx
               .select()
               .from(TaskGraphTable)
@@ -406,11 +413,9 @@ const layer = Layer.effect(
               })
 
             if (blocks !== undefined || blockedBy !== undefined) {
-              const edges = yield* tx
-                .select()
-                .from(TaskGraphEdgeTable)
-                .where(eq(TaskGraphEdgeTable.session_id, input.sessionID))
-                .all()
+              const edges = yield* readEdges(tx, input.sessionID)
+              const previousBlocks = edges.filter((edge) => edge.blocker_id === input.taskID).map((edge) => edge.blocked_id)
+              const previousBlockers = edges.filter((edge) => edge.blocked_id === input.taskID).map((edge) => edge.blocker_id)
               const retained = edges.filter(
                 (edge) =>
                   (blocks === undefined || edge.blocker_id !== input.taskID) &&
@@ -418,12 +423,8 @@ const layer = Layer.effect(
               )
               const proposed = [
                 ...retained.map((edge) => [edge.blocker_id, edge.blocked_id] as const),
-                ...(blocks ?? edges.filter((edge) => edge.blocker_id === input.taskID).map((edge) => edge.blocked_id)).map(
-                  (blockedID) => [input.taskID, blockedID] as const,
-                ),
-                ...(blockedBy ?? edges.filter((edge) => edge.blocked_id === input.taskID).map((edge) => edge.blocker_id)).map(
-                  (blockerID) => [blockerID, input.taskID] as const,
-                ),
+                ...(blocks ?? previousBlocks).map((blockedID) => [input.taskID, blockedID] as const),
+                ...(blockedBy ?? previousBlockers).map((blockerID) => [blockerID, input.taskID] as const),
               ]
               const cycle = findCycle(taskIDs, proposed)
               if (cycle)
@@ -449,6 +450,10 @@ const layer = Layer.effect(
                 })),
               ]
               if (inserts.length) yield* tx.insert(TaskGraphEdgeTable).values(inserts).onConflictDoNothing().run()
+              yield* advanceRelatedRevisions(tx, input.sessionID, [
+                ...changedRelations(previousBlocks, blocks),
+                ...changedRelations(previousBlockers, blockedBy),
+              ])
             }
 
             const updated = yield* tx
@@ -567,7 +572,7 @@ const layer = Layer.effect(
       yield* assertRevision(current, input.expectedRevision)
       if (current.status !== "in_progress" || current.owner !== input.owner)
         return yield* new InvalidStateError({ taskID: input.taskID, status: current.status, action: "release this owner" })
-      const row = yield* updateRow(db, current, input.expectedRevision, { owner: null, status: "pending" }).pipe(Effect.orDie)
+      const row = yield* updateRow(db, current, input.expectedRevision, { owner: null, status: "pending" }).pipe(databaseOrDie)
       return yield* publishUpdated(row, input.sessionID, get, events)
     })
 
@@ -628,7 +633,7 @@ const layer = Layer.effect(
         status: "cancelled",
         owner: null,
         time_completed: Date.now(),
-      }).pipe(Effect.orDie)
+      }).pipe(databaseOrDie)
       return yield* publishUpdated(row, input.sessionID, get, events)
     })
 
@@ -637,46 +642,77 @@ const layer = Layer.effect(
       readonly taskID: ID
       readonly expectedRevision: number
     }) {
-      const current = yield* findRow(db, input)
-      yield* assertRevision(current, input.expectedRevision)
-      const deleted = yield* db
-        .delete(TaskGraphTable)
-        .where(
-          and(
-            eq(TaskGraphTable.session_id, input.sessionID),
-            eq(TaskGraphTable.id, input.taskID),
-            eq(TaskGraphTable.revision, input.expectedRevision),
-          ),
+      yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            yield* lockTaskTopology(tx, input.sessionID)
+            const current = yield* findRow(tx, input)
+            yield* assertRevision(current, input.expectedRevision)
+            const edges = yield* readEdges(tx, input.sessionID)
+            const deleted = yield* tx
+              .delete(TaskGraphTable)
+              .where(and(eq(TaskGraphTable.id, input.taskID), eq(TaskGraphTable.revision, input.expectedRevision)))
+              .returning({ id: TaskGraphTable.id })
+              .get()
+            if (!deleted)
+              return yield* new StaleRevisionError({
+                taskID: input.taskID,
+                expectedRevision: input.expectedRevision,
+                actualRevision: current.revision + 1,
+              })
+            yield* advanceRelatedRevisions(tx, input.sessionID, remainingNeighbors(edges, new Set([deleted.id])))
+          }),
         )
-        .returning({ id: TaskGraphTable.id })
-        .get()
-        .pipe(Effect.orDie)
-      if (!deleted)
-        return yield* new StaleRevisionError({
-          taskID: input.taskID,
-          expectedRevision: input.expectedRevision,
-          actualRevision: current.revision + 1,
-        })
+        .pipe(databaseOrDie)
       yield* events.publish(Event.Deleted, { sessionID: input.sessionID, taskID: input.taskID })
     })
 
     const clear = Effect.fn("TaskGraph.clear")(function* (input: {
       readonly sessionID: SessionSchema.ID
       readonly terminalOnly?: boolean
+      readonly confirmed?: TaskGraph.ConfirmedClearTargets
     }) {
+      const confirmed = input.confirmed
+      if (confirmed?.length === 0) return 0
       const deleted = yield* db
-        .delete(TaskGraphTable)
-        .where(
-          input.terminalOnly === false
-            ? eq(TaskGraphTable.session_id, input.sessionID)
-            : and(
-                eq(TaskGraphTable.session_id, input.sessionID),
-                inArray(TaskGraphTable.status, ["completed", "cancelled"]),
-              ),
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            yield* lockTaskTopology(tx, input.sessionID)
+            const terminalOnly = input.terminalOnly !== false
+            const edges = terminalOnly ? yield* readEdges(tx, input.sessionID) : []
+            let eligible: ID[] | undefined
+            if (terminalOnly) {
+              const rows = yield* tx.select().from(TaskGraphTable).where(eq(TaskGraphTable.session_id, input.sessionID)).all()
+              const retained = TaskGraph.retainedCancelledPrerequisites(assemble(rows, edges))
+              const protectedTaskIDs = confirmed?.filter((task) => retained.has(task.id)).map((task) => task.id)
+              if (protectedTaskIDs?.length) return yield* new ClearConflictError({ sessionID: input.sessionID, protectedTaskIDs })
+              // Delete only terminal rows present in this snapshot. A cancellation can commit during
+              // cleanup, while relation updates and competing removals use the topology lock.
+              eligible = rows.filter((task) => Terminal.has(task.status) && !retained.has(task.id)).map((task) => task.id)
+            }
+            const deleted = yield* tx
+              .delete(TaskGraphTable)
+              .where(
+                eligible === undefined
+                  ? eq(TaskGraphTable.session_id, input.sessionID)
+                  : and(
+                      eq(TaskGraphTable.session_id, input.sessionID),
+                      inArray(TaskGraphTable.id, eligible),
+                      confirmed && or(...confirmed.map(task =>
+                        and(eq(TaskGraphTable.id, task.id), eq(TaskGraphTable.revision, task.revision)),
+                      )),
+                    ),
+              )
+              .returning({ id: TaskGraphTable.id })
+              .all()
+            // Fail inside the transaction so a stale item rolls back the full batch.
+            if (confirmed && deleted.length !== confirmed.length)
+              return yield* new ClearConflictError({ sessionID: input.sessionID })
+            yield* advanceRelatedRevisions(tx, input.sessionID, remainingNeighbors(edges, new Set(deleted.map(({ id }) => id))))
+            return deleted
+          }),
         )
-        .returning({ id: TaskGraphTable.id })
-        .all()
-        .pipe(Effect.orDie)
+        .pipe(databaseOrDie)
       yield* Effect.forEach(
         deleted,
         (task) => events.publish(Event.Deleted, { sessionID: input.sessionID, taskID: task.id }),
@@ -685,7 +721,11 @@ const layer = Layer.effect(
       return deleted.length
     })
 
-    return Service.of({ create, list, get, update, claim, release, complete, cancel, delete: remove, clear })
+    return Service.of({
+      create, list, get, update, claim, release, complete, cancel, delete: remove,
+      clear: (input) => clear(input).pipe(Effect.orDie),
+      clearConfirmed: (input) => clear({ sessionID: input.sessionID, confirmed: input.tasks }),
+    })
   }),
 )
 
@@ -694,6 +734,39 @@ export const node = makeLocationNode({
   layer,
   deps: [Database.node, EventV2.node, guardNode],
 })
+
+function lockTaskTopology(db: Database.Transaction, sessionID: SessionSchema.ID) {
+  // A replacement can change both ends of an edge, so serialize topology mutations by session.
+  return usesPostgres
+    ? db.run(sql`SELECT pg_advisory_xact_lock(hashtextextended('task-graph:' || ${sessionID}::text, 0))`).pipe(Effect.asVoid)
+    : Effect.void
+}
+
+function readEdges(db: Pick<Database.Interface["db"], "select">, sessionID: SessionSchema.ID) {
+  return db.select().from(TaskGraphEdgeTable).where(eq(TaskGraphEdgeTable.session_id, sessionID)).all()
+}
+
+function changedRelations(previous: ReadonlyArray<ID>, next?: ReadonlyArray<ID>) {
+  if (!next) return []
+  return [...previous.filter((id) => !next.includes(id)), ...next.filter((id) => !previous.includes(id))]
+}
+
+function remainingNeighbors(edges: ReadonlyArray<typeof TaskGraphEdgeTable.$inferSelect>, deleted: ReadonlySet<ID>) {
+  return edges.flatMap(({ blocker_id, blocked_id }) => {
+    if (deleted.has(blocker_id) === deleted.has(blocked_id)) return []
+    return [deleted.has(blocker_id) ? blocked_id : blocker_id]
+  })
+}
+
+function advanceRelatedRevisions(db: Database.Transaction, sessionID: SessionSchema.ID, ids: ReadonlyArray<ID>) {
+  if (!ids.length) return Effect.void
+  return db
+    .update(TaskGraphTable)
+    .set({ revision: sql`${TaskGraphTable.revision} + 1`, time_updated: Date.now() })
+    .where(and(eq(TaskGraphTable.session_id, sessionID), inArray(TaskGraphTable.id, unique(ids))))
+    .run()
+    .pipe(Effect.asVoid)
+}
 
 function assemble(
   rows: ReadonlyArray<typeof TaskGraphTable.$inferSelect>,
@@ -727,7 +800,7 @@ function assemble(
 }
 
 function findRow(
-  db: Database.Interface["db"],
+  db: Pick<Database.Interface["db"], "select">,
   input: { readonly sessionID: SessionSchema.ID; readonly taskID: ID },
 ) {
   return db
@@ -837,7 +910,7 @@ function findCycle(nodes: ReadonlySet<ID>, edges: ReadonlyArray<readonly [ID, ID
   }
 }
 
-type DomainError = MutationError
+type DomainError = MutationError | ClearConflictError
 
 function databaseOrDie<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Extract<E, DomainError>, R> {
   return effect.pipe(

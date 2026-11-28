@@ -51,6 +51,17 @@ describe("command keybind helpers", () => {
     ).toBe(true)
   })
 
+  test("a shifted physical comma matches both the named comma and a literal less-than binding", () => {
+    const event = new KeyboardEvent("keydown", { key: "<", code: "Comma", ctrlKey: true, shiftKey: true })
+    const comma = parseKeybind("ctrl+shift+comma")
+    expect(formatKeybind("ctrl+shift+comma")).toContain(",")
+    expect(matchKeybind(comma, event)).toBe(true)
+    expect(matchKeybind(parseKeybind("ctrl+shift+<"), event)).toBe(true)
+    expect(
+      matchKeybind(comma, new KeyboardEvent("keydown", { key: "<", code: "IntlBackslash", ctrlKey: true, shiftKey: true })),
+    ).toBe(false)
+  })
+
   test("formatKeybind returns human readable output", () => {
     const display = formatKeybind("ctrl+alt+arrowup")
 

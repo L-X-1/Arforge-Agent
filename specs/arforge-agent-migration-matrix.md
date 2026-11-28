@@ -3,7 +3,7 @@
 更新时间：2026-07-27  
 Python 特色能力基线：本仓库 `arforge/`、`tests/` 与冻结旧入口  
 成熟框架一次性参考：外部只读参考工程  
-统一产品主线：`E:\Arforge-Agent`
+统一产品主线：`<arforge-checkout>`
 
 ## 判定口径
 

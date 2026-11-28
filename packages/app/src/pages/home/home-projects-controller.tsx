@@ -6,13 +6,16 @@ import { type LocalProject } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { useNotification } from "@/context/notification"
 import { usePlatform } from "@/context/platform"
-import { ServerConnection } from "@/context/server"
+import { captureProjectMetadata } from "@/context/project-metadata"
+import { ServerConnection, useServer } from "@/context/server"
 import { closeHomeProject, errorMessage, homeProjectDirectories } from "@/pages/layout/helpers"
 import { Persist, persisted } from "@/utils/persist"
+import { pathKey } from "@/utils/path-key"
+import { createScopeRequestGuard } from "@/utils/scope-request"
 import { showToast } from "@/utils/toast"
 import { feedbackUrl } from "@/utils/external-links"
 import { useDialog } from "@arforge-ai/ui/context/dialog"
-import { createResource } from "solid-js"
+import { createEffect, createResource, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { HomeController } from "./home-controller"
 
@@ -22,8 +25,15 @@ export function createHomeProjectsController(home: HomeController) {
   const dialog = useDialog()
   const language = useLanguage()
   const notification = useNotification()
+  const server = useServer()
   const openSettings = useSettingsCommand()
   const serverManagement = useServerManagementController({ navigateOnAdd: false })
+  let disposed = false
+  let editRun = 0
+  const reopening = new Set<string>()
+  const reopenGuard = createScopeRequestGuard(() => JSON.stringify([home.server.healthScope(), home.selection.value()]))
+  createEffect(() => { reopenGuard.current() })
+  onCleanup(() => { disposed = true })
   const [_state, setState, _, ready] = persisted(
     Persist.global("home.servers", ["home.servers.v1"]),
     createStore({ collapsed: {} as Record<string, boolean> }),
@@ -41,6 +51,43 @@ export function createHomeProjectsController(home: HomeController) {
     return platform.platform === "desktop" && !!platform.openPath && ServerConnection.local(conn)
   }
 
+  async function reopenProject(conn: ServerConnection.Any, directory: string, onOpened?: () => void) {
+    if (home.server.health(conn)?.healthy === false) return
+    const key = ServerConnection.key(conn)
+    const path = pathKey(directory)
+    const source = home.server.context(conn)
+    const scope = reopenGuard.capture()
+    const request = JSON.stringify([scope.generation, key, path])
+    const current = () =>
+      !disposed &&
+      reopenGuard.isCurrent(scope) &&
+      home.server.list().some((item) => ServerConnection.key(item) === key && home.server.context(item) === source) &&
+      source.projects.recentlyClosed().some((project) => pathKey(project.worktree) === path)
+    if (reopening.has(request) || !current()) return
+    reopening.add(request)
+    try {
+      const access = source.sync.directoryAccess
+      await access.check(directory, { force: true })
+      if (!current()) return
+      if (access.get(directory)?.status === "ready") {
+        home.project.add(conn, [directory])
+        onOpened?.()
+        return
+      }
+      showToast({
+        title: language.t("dialog.directory.readError"),
+        description: directory,
+        variant: "error",
+        actions: [{
+          label: language.t("common.retry"),
+          onClick: () => { if (current()) void reopenProject(conn, directory, onOpened) },
+        }],
+      })
+    } finally {
+      reopening.delete(request)
+    }
+  }
+
   return {
     copy: {
       language,
@@ -52,6 +99,7 @@ export function createHomeProjectsController(home: HomeController) {
       list: home.server.list,
       health: home.server.health,
       projects: home.project.forServer,
+      recentlyClosed: (conn: ServerConnection.Any) => home.server.context(conn).projects.recentlyClosed(),
       collapsed: (conn: ServerConnection.Any) => state().collapsed[ServerConnection.key(conn)] ?? false,
       toggleCollapsed: (conn: ServerConnection.Any) => {
         const key = ServerConnection.key(conn)
@@ -71,10 +119,29 @@ export function createHomeProjectsController(home: HomeController) {
       homedir: home.project.homedir,
       select: home.project.select,
       add: home.project.add,
+      reopen: reopenProject,
       openNewSession: home.project.openProjectNewSession,
       edit: (conn: ServerConnection.Any, project: LocalProject) => {
+        const key = ServerConnection.key(conn)
+        const source = home.server.context(conn)
+        const activeDialogID = dialog.active?.id
+        const { url, username, password } = conn.http
+        const origin = captureProjectMetadata(source, server.projects.forServer(key).list, project, () => {
+          if (disposed || dialog.active?.id !== activeDialogID) return false
+          const registered = server.list.find((item) => ServerConnection.key(item) === key)
+          return (
+            registered?.type === conn.type &&
+            registered.http.url === url &&
+            registered.http.username === username &&
+            registered.http.password === password &&
+            home.server.context(registered) === source
+          )
+        })
+        if (!origin?.current()) return
+        const run = ++editRun
         void import("@/components/dialog-edit-project-v2").then(({ DialogEditProjectV2 }) => {
-          void dialog.show(() => <DialogEditProjectV2 server={conn} project={project} />)
+          if (run !== editRun || !origin.current()) return
+          dialog.showScoped(() => <DialogEditProjectV2 server={conn} project={project} />)
         })
       },
       unseenCount: (conn: ServerConnection.Any, project: LocalProject) => {

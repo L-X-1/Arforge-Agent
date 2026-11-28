@@ -32,6 +32,9 @@ export const FeedbackTable = sqliteTable(
       table.category,
       table.time_created,
     ),
+    index("feedback_session_owner_created_idx").on(
+      table.workspace_path, table.session_id, table.tenant_id, table.owner_user_id, table.time_created, table.id,
+    ),
     index("feedback_created_idx").on(table.time_created),
     index("feedback_category_created_idx").on(table.category, table.time_created),
   ],

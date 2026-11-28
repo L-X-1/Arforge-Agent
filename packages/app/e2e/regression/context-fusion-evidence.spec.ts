@@ -1,6 +1,5 @@
 import { expect, test, type Route } from "@playwright/test"
 import { base64Encode } from "@arforge-ai/core/util/encode"
-import { resolve } from "node:path"
 import { mockArforgeServer } from "../utils/mock-server"
 
 const directory = "C:/fusion-evidence"
@@ -16,7 +15,7 @@ const session = {
 const digest = (character: string) => character.repeat(64)
 const server = `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`
 
-test("shows source-bound TypeScript and Python contributions for one provider turn", async ({ page }) => {
+test("shows source-bound context contributions for one provider turn", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1400 })
   await mockArforgeServer(page, {
     protocol: "v2",
@@ -131,37 +130,37 @@ test("shows source-bound TypeScript and Python contributions for one provider tu
   await expect(page).toHaveURL(new RegExp(`/server/${base64Encode(server)}/session/${session.id}`))
   await expect(page.getByText(session.title).first()).toBeVisible()
   await page.keyboard.press("Control+,")
-  const dialog = page.locator(".settings-v2-dialog")
-  await dialog.getByRole("tab", { name: "Memory / Learning" }).click()
+  const settings = page.locator('[data-component="settings-workspace"]')
+  await settings.getByRole("tab", { name: "Memory / Learning" }).click()
+  await settings.getByRole("tab", { name: "Learning and recall" }).click()
+  await settings.getByRole("tab", { name: "Actual context assembly evidence" }).click()
 
-  const evidence = dialog.getByTestId("context-fusion-evidence")
+  const evidence = settings.getByTestId("context-fusion-evidence")
   await expect(evidence).toBeVisible()
-  await expect(evidence).toContainText("Actual dual-runtime context fusion")
-  await expect(evidence).toContainText("All runtime contributions prepared")
-  await expect(evidence).toContainText("Provider call continued with a degraded contribution")
-  await expect(evidence).toContainText(session.id)
-  await expect(evidence).toContainText("msg_fusion_user")
-  await expect(evidence).toContainText("typescript-core")
-  await expect(evidence).toContainText("python-sidecar")
-  await expect(evidence).toContainText("arforge.bridge/1.2")
-  await expect(evidence).toContainText("Candidates: 1")
-  await expect(evidence).toContainText("Active candidates: 1")
-  await expect(evidence).toContainText("Injected candidates: 1")
-  await expect(evidence).toContainText(digest("d"))
+  await expect(evidence.getByRole("listitem")).toHaveCount(2)
   await evidence.screenshot({
-    path: resolve(process.cwd(), "../../artifacts/desktop-context-fusion-turn-evidence.png"),
+    path: testInfo.outputPath("desktop-context-fusion-turn-evidence.png"),
   })
-  const events = evidence.locator("li")
-  await events.nth(0).evaluate((node) => node.scrollIntoView({ block: "center" }))
-  await page.waitForTimeout(250)
-  await events.nth(0).screenshot({
-    path: resolve(process.cwd(), "../../artifacts/desktop-context-fusion-degraded.png"),
-  })
-  await events.nth(1).evaluate((node) => node.scrollIntoView({ block: "center" }))
-  await page.waitForTimeout(250)
-  await events.nth(1).screenshot({
-    path: resolve(process.cwd(), "../../artifacts/desktop-context-fusion-healthy.png"),
-  })
+
+  const detail = evidence.locator("details[open]")
+  const scenarios = [
+    { index: 1, name: "degraded", text: "Provider call continued with a degraded contribution", candidates: 0 },
+    { index: 2, name: "healthy", text: "All runtime contributions prepared", candidates: 1 },
+  ]
+  for (const scenario of scenarios) {
+    const title = `Actual context assembly evidence · ${scenario.index}`
+    await evidence.getByRole("button", { name: title }).click()
+    await expect(detail).toContainText(scenario.text)
+    await expect(detail).toContainText(session.id)
+    await expect(detail).toContainText("msg_fusion_user")
+    await expect(detail).toContainText("typescript-core")
+    await expect(detail).toContainText("arforge.context/2")
+    await expect(detail).toContainText("Candidates: 1")
+    await expect(detail).toContainText(`Active candidates: ${scenario.candidates}`)
+    await expect(detail).toContainText(`Injected candidates: ${scenario.candidates}`)
+    await expect(detail).toContainText(digest("d"))
+    await detail.screenshot({ path: testInfo.outputPath(`desktop-context-fusion-${scenario.name}.png`) })
+  }
 })
 
 function fusionEvent(degraded: boolean, seq: number) {
@@ -180,7 +179,8 @@ function fusionEvent(degraded: boolean, seq: number) {
       totalInjectedBytes: degraded ? 320 : 512,
       providerCallReady: true,
       degraded,
-      bridgeProtocol: "arforge.bridge/1.2",
+      assemblyProtocol: "arforge.context/2",
+      runtimeTopology: "typescript-single-runtime",
       memory: {
         runtime: "typescript-core",
         status: "prepared",
@@ -195,7 +195,7 @@ function fusionEvent(degraded: boolean, seq: number) {
         injectedBytes: 64,
       },
       evolution: {
-        runtime: "python-sidecar",
+        runtime: "typescript-core",
         status: degraded ? "unavailable" : "prepared",
         contextDigest: digest("e"),
         injectedBytes: degraded ? 0 : 192,

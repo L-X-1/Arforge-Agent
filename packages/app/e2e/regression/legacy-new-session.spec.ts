@@ -7,6 +7,7 @@ const directory = "C:/Arforge/LegacyNewSession"
 const server = `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`
 
 test("redirects a draft to the legacy new-session route", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 13, 12))
   await mockArforgeServer(page, {
     directory,
     project: {

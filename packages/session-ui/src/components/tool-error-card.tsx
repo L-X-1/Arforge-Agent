@@ -1,4 +1,4 @@
-import { type ComponentProps, createMemo, Show, splitProps } from "solid-js"
+import { type ComponentProps, createEffect, createMemo, on, onCleanup, Show, splitProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Card, CardDescription } from "@arforge-ai/ui/card"
 import { Collapsible } from "@arforge-ai/ui/collapsible"
@@ -6,6 +6,9 @@ import { Icon } from "@arforge-ai/ui/icon"
 import { IconButton } from "@arforge-ai/ui/icon-button"
 import { Tooltip } from "@arforge-ai/ui/tooltip"
 import { useI18n } from "@arforge-ai/ui/context/i18n"
+import { copyTextUsingSelection } from "@arforge-ai/ui/clipboard"
+import { showToast } from "@arforge-ai/ui/toast"
+import { parseFileConflict, shortVersion } from "./file-conflict"
 
 export interface ToolErrorCardProps extends Omit<ComponentProps<typeof Card>, "children" | "variant"> {
   tool: string
@@ -16,6 +19,7 @@ export interface ToolErrorCardProps extends Omit<ComponentProps<typeof Card>, "c
   onOpenChange?: (open: boolean) => void
   subtitle?: string
   href?: string
+  metadata?: Record<string, unknown>
 }
 
 export function ToolErrorCard(props: ToolErrorCardProps) {
@@ -35,6 +39,7 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
     "onOpenChange",
     "subtitle",
     "href",
+    "metadata",
   ])
   const setOpen = (value: boolean) => {
     if (props.open === undefined) setState("open", value)
@@ -68,9 +73,18 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
     if (value.startsWith(prefix)) return value.slice(prefix.length)
     return value
   })
+  const conflict = createMemo(() => parseFileConflict(split.metadata))
 
   const subtitle = createMemo(() => {
     if (split.subtitle) return split.subtitle
+    if (split.metadata?.interrupted === true || cleaned() === "Tool execution interrupted")
+      return i18n.t("ui.message.interrupted")
+    const fileConflict = conflict()
+    if (fileConflict) {
+      return fileConflict.code === "target_exists"
+        ? i18n.t("ui.toolErrorCard.fileConflict.targetExists")
+        : i18n.t("ui.toolErrorCard.fileConflict.changed")
+    }
     const parts = tail().split(": ")
     if (parts.length <= 1) return i18n.t("ui.toolErrorCard.failed")
     const head = (parts[0] ?? "").trim()
@@ -84,12 +98,43 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
     return parts.slice(1).join(": ").trim() || cleaned()
   })
 
+  let copying: symbol | undefined
+  let copiedTimeout: ReturnType<typeof setTimeout> | undefined
+  createEffect(on([open, cleaned], () => {
+    copying = undefined
+    clearTimeout(copiedTimeout)
+    setState("copied", false)
+  }, { defer: true }))
+  onCleanup(() => {
+    copying = undefined
+    clearTimeout(copiedTimeout)
+  })
+
   const copy = async () => {
     const text = cleaned()
-    if (!text) return
-    await navigator.clipboard.writeText(text)
-    setState("copied", true)
-    setTimeout(() => setState("copied", false), 2000)
+    if (!text || !open() || copying) return
+    const request = Symbol()
+    copying = request
+    let copied = false
+    try {
+      const clipboard = navigator.clipboard
+      if (clipboard?.writeText) {
+        await clipboard.writeText(text)
+        copied = true
+      }
+    } catch {
+      // A browser can expose the Clipboard API and still deny its use.
+    }
+    if (copying !== request) return
+    copying = undefined
+    if (!copied) copied = copyTextUsingSelection(text)
+    clearTimeout(copiedTimeout)
+    setState("copied", copied)
+    if (!copied) {
+      showToast({ variant: "error", title: i18n.t("ui.message.copyUnavailable") })
+      return
+    }
+    copiedTimeout = setTimeout(() => setState("copied", false), 2000)
   }
 
   return (
@@ -148,7 +193,32 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
                 </Tooltip>
               </div>
             </Show>
-            <Show when={body()}>{(value) => <CardDescription>{value()}</CardDescription>}</Show>
+            <Show
+              when={conflict()}
+              fallback={<Show when={body()}>{(value) => <CardDescription>{value()}</CardDescription>}</Show>}
+            >
+              {(value) => (
+                <div data-slot="tool-error-card-conflict">
+                  <CardDescription>{
+                    value().code === "target_exists"
+                      ? i18n.t("ui.toolErrorCard.fileConflict.targetExistsInstruction")
+                      : i18n.t("ui.toolErrorCard.fileConflict.instruction")
+                  }</CardDescription>
+                  <div data-slot="tool-error-card-conflict-path">
+                    <span>{i18n.t("ui.toolErrorCard.fileConflict.path")}:</span> <code>{value().path}</code>
+                  </div>
+                  <Show when={value().observedVersion || value().currentVersion}>
+                    <div data-slot="tool-error-card-conflict-versions">
+                      {i18n.t("ui.toolErrorCard.fileConflict.versions", {
+                        observed: shortVersion(value().observedVersion) ?? "—",
+                        current: shortVersion(value().currentVersion) ?? "—",
+                      })}
+                    </div>
+                  </Show>
+                  <Show when={body()}>{(error) => <div data-slot="tool-error-card-conflict-raw">{error()}</div>}</Show>
+                </div>
+              )}
+            </Show>
           </div>
         </Collapsible.Content>
       </Collapsible>

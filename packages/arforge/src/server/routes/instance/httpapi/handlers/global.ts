@@ -1,7 +1,10 @@
 import { Config } from "@/config/config"
 import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { EffectBridge } from "@/effect/bridge"
+import { Database } from "@arforge-ai/core/database/database"
 import { EventV2 } from "@arforge-ai/core/event"
+import { AgentRuntime } from "@arforge-ai/schema/agent-runtime"
+import { Catalog } from "@arforge-ai/schema/catalog"
 import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { InstallationVersion } from "@arforge-ai/core/installation/version"
@@ -12,6 +15,7 @@ import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
+import { LocationServiceMap } from "@arforge-ai/core/location-service-map"
 
 function eventData(data: unknown): Sse.Event {
   return {
@@ -32,9 +36,22 @@ function parseBody(body: string) {
 
 function eventResponse() {
   return Effect.gen(function* () {
+    const principal = yield* Database.CurrentPrincipal
     yield* Effect.logInfo("global event connected")
     const events = Stream.callback<GlobalBusEvent>((queue) => {
-      const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
+      const handler = ({ principal: owner, ...event }: GlobalBusEvent) => {
+        if (event.payload.type === "project.updated") {
+          const visible = owner
+            ? principal?.tenantID === owner.tenantID && principal?.userID === owner.userID
+            : principal && Database.isDefaultLocalPrincipal(principal)
+          if (!visible) return
+        }
+        if (AgentRuntime.ControlEvent.isApprovalType(event.payload.type)) {
+          const subscriber = principal ?? Database.DefaultLocalPrincipal
+          if (!owner || subscriber.tenantID !== owner.tenantID || subscriber.userID !== owner.userID) return
+        }
+        Queue.offerUnsafe(queue, event)
+      }
       return Effect.acquireRelease(
         Effect.sync(() => GlobalBus.on("event", handler)),
         () => Effect.sync(() => GlobalBus.off("event", handler)),
@@ -68,6 +85,7 @@ function eventResponse() {
 export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handlers) =>
   Effect.gen(function* () {
     const config = yield* Config.Service
+    const locations = yield* LocationServiceMap.Service
     const installation = yield* Installation.Service
     const bridge = yield* EffectBridge.make()
 
@@ -84,8 +102,12 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     })
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
-      const result = yield* config.updateGlobal(ctx.payload)
-      if (result.changed) bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      const result = yield* config.updateGlobal(ctx.payload, locations)
+      if (result.changed) {
+        if (result.liveUpdate)
+          GlobalBus.emit("event", { directory: "global", payload: { type: Catalog.Event.Updated.type, properties: {} } })
+        else bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      }
       return result.info
     })
 

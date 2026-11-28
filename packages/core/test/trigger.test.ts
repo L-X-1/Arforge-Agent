@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { DateTime, Effect, Layer, Schema } from "effect"
 import { Database } from "@arforge-ai/core/database/database"
 import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"
 import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { EventV2 } from "@arforge-ai/core/event"
+import { Location } from "@arforge-ai/core/location"
 import { PermissionV2 } from "@arforge-ai/core/permission"
 import { Project } from "@arforge-ai/core/project"
 import { ProjectTable } from "@arforge-ai/core/project/sql"
@@ -20,7 +21,10 @@ import { testEffect } from "./lib/effect"
 import { executeTool, toolDefinitions, toolIdentity } from "./lib/tool"
 
 const sessionID = SessionV2.ID.make("ses_trigger_runtime_test")
-const base = AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node, ScheduledPromptTriggerAccess.node]))
+const currentLocation = Location.boundNode({ directory: AbsolutePath.make(import.meta.dir) })
+const base = AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node, ScheduledPromptTriggerAccess.node]), [
+  [Location.node, currentLocation],
+])
 const it = testEffect(Layer.empty)
 
 const withTriggers = <A, E, R>(
@@ -63,6 +67,46 @@ const bearerProfile = {
 }
 
 describe("TriggerV2", () => {
+  it.live("keeps local trigger writes in the reviewed time zone and refuses a stale revision", () =>
+    withTriggers({}, Effect.gen(function* () {
+      yield* setup
+      const triggers = yield* TriggerV2.Service
+      const timezone = "America/New_York"
+      const wallTime = new Intl.DateTimeFormat("en-US", {
+        timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      })
+      const decode = Schema.decodeUnknownSync(ScheduledPromptV2.Info)
+      const nextWallTime = (info: ScheduledPromptV2.Info) => {
+        if (!info.time.nextRun) throw new Error("Expected a future trigger")
+        return wallTime.format(DateTime.toEpochMillis(info.time.nextRun))
+      }
+      const created = yield* triggers.execute({
+        action: "create", sessionID,
+        body: { name: "New York review", cron: "15 9 * * *", timezone, prompt: "Review in local time" },
+      })
+      const schedule = decode(created.data)
+      expect(schedule.timezone).toBe(timezone)
+      expect(nextWallTime(schedule)).toBe("09:15")
+      const input = { sessionID, triggerID: schedule.id }
+      const updated = yield* triggers.execute({
+        ...input, action: "update", body: { cron: "41 9 * * *", expectedRevision: schedule.revision },
+      })
+      const saved = decode(updated.data)
+      expect(saved.timezone).toBe(timezone)
+      expect(nextWallTime(saved)).toBe("09:41")
+      expect(saved.revision).toBe(schedule.revision + 1)
+      const stale = yield* Effect.flip(triggers.execute({
+        ...input, action: "update", body: { prompt: "Stale draft", expectedRevision: schedule.revision },
+      }))
+      expect(stale.code).toBe("STALE_REVISION")
+      const invalid = yield* Effect.flip(triggers.execute({
+        ...input, action: "update", body: { timezone: "Mars/Olympus", expectedRevision: saved.revision },
+      }))
+      expect(invalid.code).toBe("INVALID_TIMEZONE")
+      expect((yield* triggers.execute({ ...input, action: "get" })).data).toEqual(updated.data)
+    })),
+  )
+
   it.live("maps the complete local lifecycle onto the authoritative scheduled-prompt table", () =>
     withTriggers(
       {},
@@ -319,6 +363,7 @@ const toolLayer = AppNodeBuilder.build(
   ]),
   [
     [TriggerV2.node, TriggerV2.layerWith({}).pipe(Layer.orDie)],
+    [Location.node, currentLocation],
     [PermissionV2.node, permission],
     [ToolOutputStore.node, ToolOutputStore.nodeWithoutConfig],
   ],
@@ -382,8 +427,6 @@ describe("TriggerTools", () => {
         value: expect.stringContaining("Execute its prompt in the current session turn."),
       })
       expect(permissionAssertions.map((item) => [item.action, item.resources])).toEqual([
-        ["trigger_profiles", ["*"]],
-        ["trigger_manage", ["local"]],
         ["trigger_manage", ["local"]],
       ])
     }),

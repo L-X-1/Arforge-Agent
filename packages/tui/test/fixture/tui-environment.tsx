@@ -6,6 +6,7 @@ import {
   type TuiPaths,
 } from "../../src/context/runtime"
 import type { ParentProps } from "solid-js"
+import { Global } from "@arforge-ai/core/global"
 
 export function TestTuiContexts(
   props: ParentProps<{
@@ -18,8 +19,8 @@ export function TestTuiContexts(
     <TuiPathsProvider
       value={{
         cwd: props.cwd ?? props.directory ?? "/tmp/arforge/packages/tui",
-        home: "/tmp/arforge/home",
-        state: "/tmp/arforge/state",
+        home: Global.Path.home,
+        state: Global.Path.state,
         worktree: "/tmp/arforge",
         ...props.paths,
       }}

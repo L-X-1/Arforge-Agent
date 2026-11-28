@@ -7,6 +7,7 @@ import { Effect, Context, Layer } from "effect"
 import type * as PlatformError from "effect/PlatformError"
 import type * as Scope from "effect/Scope"
 import { CrossSpawnSpawner } from "@arforge-ai/core/cross-spawn-spawner"
+import { Database } from "@arforge-ai/core/database/database"
 import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import type { Config } from "@/config/config"
@@ -19,7 +20,7 @@ import { InstanceStore } from "../../src/project/instance-store"
 import { TestLLMServer } from "../lib/llm-server"
 
 const noopBootstrap = Layer.succeed(InstanceBootstrap.Service, InstanceBootstrap.Service.of({ run: Effect.void }))
-export const testInstanceStoreLayer = LayerNode.compile(InstanceStore.node, [
+export const testInstanceStoreLayer = LayerNode.compile(LayerNode.group([InstanceStore.node, Database.node]), [
   [InstanceStore.bootstrapNode, noopBootstrap],
 ])
 
@@ -84,38 +85,47 @@ type TmpDirOptions<T> = {
 export async function tmpdir<T>(options?: TmpDirOptions<T>) {
   const dirpath = sanitizePath(path.join(os.tmpdir(), "arforge-test-" + Math.random().toString(36).slice(2)))
   await fs.mkdir(dirpath, { recursive: true })
-  if (options?.git) {
-    await $`git init`.cwd(dirpath).quiet()
-    await $`git config core.fsmonitor false`.cwd(dirpath).quiet()
-    await $`git config commit.gpgsign false`.cwd(dirpath).quiet()
-    await $`git config user.email "test@arforge.test"`.cwd(dirpath).quiet()
-    await $`git config user.name "Test"`.cwd(dirpath).quiet()
-    await $`git commit --allow-empty -m "root commit ${dirpath}"`.cwd(dirpath).quiet()
+  try {
+    if (options?.git) {
+      await $`git init`.cwd(dirpath).quiet()
+      await $`git config core.fsmonitor false`.cwd(dirpath).quiet()
+      await $`git config commit.gpgsign false`.cwd(dirpath).quiet()
+      await $`git config user.email "test@arforge.test"`.cwd(dirpath).quiet()
+      await $`git config user.name "Test"`.cwd(dirpath).quiet()
+      await $`git commit --allow-empty -m "root commit ${dirpath}"`.cwd(dirpath).quiet()
+    }
+    if (options?.config) {
+      await Bun.write(
+        path.join(dirpath, "arforge.json"),
+        JSON.stringify({
+          $schema: "urn:arforge:config",
+          ...options.config,
+        }),
+      )
+    }
+    const realpath = sanitizePath(await fs.realpath(dirpath))
+    const extra = await options?.init?.(realpath)
+    return {
+      [Symbol.asyncDispose]: async () => {
+        try {
+          await options?.dispose?.(realpath)
+        } finally {
+          if (options?.git) await stop(realpath).catch(() => undefined)
+          await clean(realpath).catch(() => undefined)
+        }
+      },
+      path: realpath,
+      extra: extra as T,
+    }
+  } catch (error) {
+    if (options?.git) await stop(dirpath).catch(() => undefined)
+    try {
+      await clean(dirpath)
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Temporary workspace setup and cleanup both failed")
+    }
+    throw error
   }
-  if (options?.config) {
-    await Bun.write(
-      path.join(dirpath, "arforge.json"),
-      JSON.stringify({
-        $schema: "urn:arforge:config",
-        ...options.config,
-      }),
-    )
-  }
-  const realpath = sanitizePath(await fs.realpath(dirpath))
-  const extra = await options?.init?.(realpath)
-  const result = {
-    [Symbol.asyncDispose]: async () => {
-      try {
-        await options?.dispose?.(realpath)
-      } finally {
-        if (options?.git) await stop(realpath).catch(() => undefined)
-        await clean(realpath).catch(() => undefined)
-      }
-    },
-    path: realpath,
-    extra: extra as T,
-  }
-  return result
 }
 
 /** Effectful scoped tmpdir. Cleaned up when the scope closes. Make sure these stay in sync */
@@ -152,10 +162,7 @@ export function tmpdirScoped<E = never, R = never>(options?: {
     if (options?.config) {
       const resolved = typeof options.config === "function" ? options.config() : options.config
       yield* Effect.promise(() =>
-        fs.writeFile(
-          path.join(dir, "arforge.json"),
-          JSON.stringify({ $schema: "urn:arforge:config", ...resolved }),
-        ),
+        fs.writeFile(path.join(dir, "arforge.json"), JSON.stringify({ $schema: "urn:arforge:config", ...resolved })),
       )
     }
 
@@ -208,7 +215,13 @@ export const withTmpdirInstance =
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped(options)
       return yield* self.pipe(Effect.provideService(TestInstance, { directory }), provideInstanceEffect(directory))
-    }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(AppNodeBuilder.build(CrossSpawnSpawner.node)))
+    }).pipe(
+      // A single provider keeps the database and child-process services in the
+      // same construction/runtime context. Stacking `Effect.provide` calls
+      // lets the later layer replace the context that owns scoped instance
+      // resources, which makes teardown depend on an incidental caller fiber.
+      Effect.provide(Layer.mergeAll(testInstanceStoreLayer, AppNodeBuilder.build(CrossSpawnSpawner.node))),
+    )
 
 export function provideTmpdirServer<A, E, R>(
   self: (input: { dir: string; llm: TestLLMServer["Service"] }) => Effect.Effect<A, E, R>,

@@ -1,16 +1,19 @@
 import { PermissionV1 } from "@arforge-ai/core/v1/permission"
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { Flag } from "@arforge-ai/core/flag/flag"
+import { FSUtil } from "@arforge-ai/core/fs-util"
 import { describe, expect } from "bun:test"
-import { Config, Context, Effect, FileSystem, Layer, Path } from "effect"
+import { Config, Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { WorkspaceV2 } from "@arforge-ai/core/workspace"
 import { ControlPaths } from "../../src/server/routes/instance/httpapi/groups/control"
 import { InstancePaths } from "../../src/server/routes/instance/httpapi/groups/instance"
 import { SessionPaths } from "../../src/server/routes/instance/httpapi/groups/session"
+import { HistoryEvent, SyncPaths } from "../../src/server/routes/instance/httpapi/groups/sync"
 import { ProjectV2 } from "@arforge-ai/core/project"
 import { QuestionID } from "../../src/question/schema"
+import { Session } from "../../src/session/session"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 import { HEADER as FenceHeader } from "../../src/server/shared/fence"
 import { resetDatabase } from "../fixture/db"
@@ -50,10 +53,59 @@ const httpApiServerLayer = servedRoutes.pipe(
   Layer.provideMerge(NodeServices.layer),
 )
 
-const it = testEffect(Layer.mergeAll(testStateLayer, httpApiServerLayer))
+const suiteLayer = Layer.mergeAll(testStateLayer, httpApiServerLayer)
+const it = testEffect(suiteLayer)
+
+class ColdGitDirectory extends Context.Service<ColdGitDirectory, string>()("@test/ColdGitDirectory") {}
+
+// The repository provides the test runtime, so it still exists while service
+// scopes dispose a cold workspace that can have branch discovery in flight.
+const coldGitDirectory = Layer.effect(ColdGitDirectory, tmpdirScoped({ git: true })).pipe(
+  Layer.provide(NodeServices.layer),
+)
+const gitIt = testEffect(suiteLayer.pipe(Layer.provideMerge(coldGitDirectory)))
 const handlerContext = Context.empty() as Context.Context<unknown>
 
 const directoryHeader = (dir: string) => HttpClientRequest.setHeader("x-arforge-directory", dir)
+
+const fixedWorkspaceDirectory = Effect.gen(function* () {
+  const originalWorkspaceID = Flag.ARFORGE_WORKSPACE_ID
+  const workspaceID = WorkspaceV2.ID.ascending()
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      Flag.ARFORGE_WORKSPACE_ID = originalWorkspaceID
+    }),
+  )
+  Flag.ARFORGE_WORKSPACE_ID = workspaceID
+  // A fixed workspace uses directory routing. A Git repository would start
+  // unrelated branch discovery that can still be running during layer teardown.
+  const directory = yield* tmpdirScoped()
+  return { directory, workspaceID }
+})
+
+const createSession = (directory: string) =>
+  Effect.gen(function* () {
+    const response = yield* HttpClientRequest.post(SessionPaths.create).pipe(
+      directoryHeader(directory),
+      HttpClientRequest.bodyJson({ title: "fenced" }),
+      Effect.flatMap(HttpClient.execute),
+    )
+    expect(response.status).toBe(200)
+    const session = yield* Schema.decodeUnknownEffect(Session.Info)(yield* response.json)
+    return { session, fence: response.headers[FenceHeader] }
+  })
+
+const readSyncHistory = (directory: string) =>
+  Effect.gen(function* () {
+    const response = yield* HttpClientRequest.post(SyncPaths.history).pipe(
+      directoryHeader(directory),
+      HttpClientRequest.bodyJson({}),
+      Effect.flatMap(HttpClient.execute),
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers[FenceHeader]).toBeUndefined()
+    return yield* Schema.decodeUnknownEffect(Schema.Array(HistoryEvent))(yield* response.json)
+  })
 
 describe("instance HttpApi", () => {
   it.live("serves the OpenAPI document", () =>
@@ -75,48 +127,46 @@ describe("instance HttpApi", () => {
 
   it.live("emits a sync fence header for fixed-workspace mutations", () =>
     Effect.gen(function* () {
-      const originalWorkspaceID = Flag.ARFORGE_WORKSPACE_ID
-      Flag.ARFORGE_WORKSPACE_ID = WorkspaceV2.ID.ascending()
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          Flag.ARFORGE_WORKSPACE_ID = originalWorkspaceID
-        }),
-      )
-
-      const dir = yield* tmpdirScoped({ git: true })
-      const response = yield* HttpClientRequest.post(SessionPaths.create).pipe(
-        directoryHeader(dir),
-        HttpClientRequest.bodyJson({ title: "fenced" }),
-        Effect.flatMap(HttpClient.execute),
-      )
-
-      expect(response.status).toBe(200)
-      expect(JSON.parse(response.headers[FenceHeader] ?? "{}")).not.toEqual({})
+      const { directory, workspaceID } = yield* fixedWorkspaceDirectory
+      const { session, fence } = yield* createSession(directory)
+      expect(session).toMatchObject({ workspaceID, directory: FSUtil.resolve(directory) })
+      const history = yield* readSyncHistory(directory)
+      const created = history.filter((event) => event.aggregate_id === session.id)
+      expect(created).toMatchObject([{ aggregate_id: session.id, seq: 0, type: "session.created.1" }])
+      expect(JSON.parse(fence ?? "{}")).toEqual({ [session.id]: created[0]?.seq })
     }),
   )
 
   it.live("does not emit sync fence headers for fixed-workspace reads or no-op mutations", () =>
     Effect.gen(function* () {
-      const originalWorkspaceID = Flag.ARFORGE_WORKSPACE_ID
-      Flag.ARFORGE_WORKSPACE_ID = WorkspaceV2.ID.ascending()
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          Flag.ARFORGE_WORKSPACE_ID = originalWorkspaceID
-        }),
-      )
+      const { directory } = yield* fixedWorkspaceDirectory
+      const { session } = yield* createSession(directory)
+      const history = yield* readSyncHistory(directory)
+      expect(history).toContainEqual(expect.objectContaining({ aggregate_id: session.id, seq: 0 }))
+      const read = yield* HttpClientRequest.get(InstancePaths.path).pipe(directoryHeader(directory), HttpClient.execute)
+      expect(read.status).toBe(200)
+      expect(read.headers[FenceHeader]).toBeUndefined()
+      expect(yield* read.json).toMatchObject({ directory: FSUtil.resolve(directory) })
 
-      const dir = yield* tmpdirScoped({ git: true })
-      const read = yield* HttpClientRequest.get(InstancePaths.path).pipe(directoryHeader(dir), HttpClient.execute)
       const log = yield* HttpClientRequest.post(ControlPaths.log).pipe(
-        directoryHeader(dir),
+        directoryHeader(directory),
         HttpClientRequest.bodyJson({ service: "fence-test", level: "info", message: "noop" }),
         Effect.flatMap(HttpClient.execute),
       )
-
-      expect(read.status).toBe(200)
-      expect(read.headers[FenceHeader]).toBeUndefined()
       expect(log.status).toBe(200)
       expect(log.headers[FenceHeader]).toBeUndefined()
+      expect(yield* log.json).toBe(true)
+      expect(yield* readSyncHistory(directory)).toEqual(history)
+    }),
+  )
+
+  gitIt.live("releases a cold Git workspace after session creation", () =>
+    Effect.gen(function* () {
+      const directory = yield* ColdGitDirectory
+      const { session } = yield* createSession(directory)
+      expect(session.directory).toBe(FSUtil.resolve(directory))
+      expect(session.projectID).not.toBe(ProjectV2.ID.global)
+      // Let the fixture close immediately, without waiting for a VCS read.
     }),
   )
 

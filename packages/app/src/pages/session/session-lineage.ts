@@ -1,5 +1,11 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
-import { sessionNotFoundError } from "@/utils/server-errors"
+import { isLocalSessionNotFoundError, isSessionNotFoundError, sessionNotFoundError } from "@/utils/server-errors"
+
+export class SessionLineageReadError extends Error {
+  constructor(readonly sessionID: string, cause: unknown) {
+    super("Could not read session information", { cause })
+  }
+}
 
 type LineageStore<T> = { peek: (id: string) => T | undefined; resolve: (id: string) => Promise<unknown> }
 
@@ -57,7 +63,12 @@ export function createSessionLineage<T>(sessionID: () => string, lineage: () => 
     if (value) return value
     const state = status()
     if (state?.id !== id || state.store !== lineage()) return undefined
-    if (state.state === "failed") throw state.failure
+    if (state.state === "failed") {
+      if (isLocalSessionNotFoundError(state.failure, id) || isSessionNotFoundError(state.failure, id)) {
+        throw state.failure
+      }
+      throw new SessionLineageReadError(id, state.failure)
+    }
     // The viewed session is pinned (DirectoryDataProvider, directory-layout.tsx)
     // and pinned lineages are exempt from cache pruning, so a lineage missing
     // after settlement means the session (or an ancestor) was deleted, possibly

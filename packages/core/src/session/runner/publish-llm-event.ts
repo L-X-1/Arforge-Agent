@@ -1,13 +1,25 @@
-import { ToolOutput, type LLMEvent, type ProviderMetadata, type ToolResultValue, type Usage } from "@arforge-ai/llm"
+import {
+  ToolOutput,
+  type LLMError,
+  type LLMEvent,
+  type ProviderMetadata,
+  type ToolResultValue,
+  type Usage,
+} from "@arforge-ai/llm"
 import { DateTime, Effect } from "effect"
+import type { AgentRuntime } from "@arforge-ai/schema/agent-runtime"
 import { EventV2 } from "../../event"
 import { ModelV2 } from "../../model"
 import { SessionEvent } from "../event"
 import { SessionMessage } from "../message"
 import { SessionSchema } from "../schema"
+import type { ToolOutputStore } from "../../tool-output-store"
+import { redact } from "../../redact"
 
 type Input = {
   readonly sessionID: SessionSchema.ID
+  readonly runID?: AgentRuntime.RunID
+  readonly requestDigest?: string
   readonly agent: string
   readonly model: ModelV2.Ref
   readonly snapshot?: string
@@ -40,6 +52,37 @@ const message = (value: unknown) => {
   }
 }
 
+const publicMessage = (value: string) =>
+  redact(value)
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .trim()
+    .slice(0, 500) || "Provider execution failed"
+
+/** Shared by the assistant failure and terminal Run reason; never serialize HTTP diagnostics. */
+export const publicProviderFailure = (failure: LLMError): SessionMessage.UnknownError => {
+  const reason = failure.reason._tag
+  const recognized = reason === "Authentication" || reason === "QuotaExceeded" || reason === "RateLimit"
+  const status = ("http" in failure.reason ? failure.reason.http?.response?.status : undefined) ??
+    ("status" in failure.reason ? failure.reason.status : undefined)
+  const validStatus = status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
+  const message =
+    reason === "Authentication"
+      ? "Provider authentication failed. Check the current provider credentials before retrying."
+      : reason === "QuotaExceeded"
+        ? "Provider quota is exhausted. Review the current provider account quota before retrying."
+        : reason === "RateLimit"
+          ? "Provider rate limit reached. Wait before retrying with the current model."
+          : validStatus
+            ? `Provider request failed with HTTP ${status}. Review the current connection and model settings.`
+            : publicMessage(failure.reason.message)
+  return {
+    type: "unknown",
+    message,
+    ...(recognized ? { reason, retryable: failure.retryable } : {}),
+    ...(recognized && validStatus ? { statusCode: status } : {}),
+  }
+}
+
 type SettledOutput =
   | { readonly structured: Record<string, unknown>; readonly content: ToolOutput["content"] }
   | { readonly error: { readonly type: "unknown"; readonly message: string } }
@@ -63,6 +106,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
       settled: boolean
       providerExecuted: boolean
       providerMetadata?: ProviderMetadata
+      interruptedOutput?: ToolOutputStore.BoundResult
     }
   >()
   const timestamp = DateTime.now
@@ -70,7 +114,9 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
   let assistantActive = false
   let assistantFailed = false
   let providerFailed = false
-  let stepSettlement: { readonly finish: string; readonly tokens: ReturnType<typeof tokens> } | undefined
+  let stepSettlement:
+    | { readonly finish: string; readonly tokens: ReturnType<typeof tokens>; readonly usage?: Usage }
+    | undefined
 
   const startAssistant = Effect.fnUntraced(function* () {
     if (assistantMessageID !== undefined) return assistantMessageID
@@ -198,17 +244,29 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
     yield* flushFragments()
   })
 
-  const failAssistant = Effect.fnUntraced(function* (message: string) {
+  const failAssistant = Effect.fnUntraced(function* (
+    message: string,
+    failure?: LLMError | "interrupted",
+    options?: { readonly discardBufferedOutput?: boolean },
+  ) {
     if (assistantFailed) return
-    yield* flush()
+    if (options?.discardBufferedOutput) {
+      text.discard()
+      reasoning.discard()
+      toolInput.discard()
+    } else yield* flush()
     const assistantMessageID = yield* startAssistant()
     assistantActive = false
     assistantFailed = true
+    const error: SessionMessage.UnknownError =
+      failure && failure !== "interrupted"
+        ? publicProviderFailure(failure)
+        : { type: "unknown", message: publicMessage(message), ...(failure === "interrupted" ? { interrupted: true } : {}) }
     yield* events.publish(SessionEvent.Step.Failed, {
       sessionID: input.sessionID,
       timestamp: yield* timestamp,
       assistantMessageID,
-      error: { type: "unknown", message },
+      error,
     })
   })
 
@@ -225,6 +283,17 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
         assistantMessageID: tool.assistantMessageID,
         callID,
         error: { type: "unknown", message },
+        ...(tool.interruptedOutput
+          ? {
+              content: tool.interruptedOutput.output.content,
+              structured: record(tool.interruptedOutput.output.structured),
+              ...(tool.interruptedOutput.artifactRefs?.length
+                ? { artifactRefs: tool.interruptedOutput.artifactRefs }
+                : tool.interruptedOutput.outputPaths.length
+                  ? { outputPaths: tool.interruptedOutput.outputPaths }
+                  : {}),
+            }
+          : {}),
         provider: {
           executed: tool.providerExecuted,
           ...(tool.providerMetadata === undefined ? {} : { metadata: tool.providerMetadata }),
@@ -241,6 +310,7 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
   const publish = Effect.fn("SessionRunner.publishLLMEvent")(function* (
     event: LLMEvent,
     outputPaths: ReadonlyArray<string> = [],
+    artifactRefs: ReadonlyArray<AgentRuntime.OpaqueArtifactRef> = [],
   ) {
     if (input.textSuppressed?.() && event.type.startsWith("text-")) {
       text.discard()
@@ -373,7 +443,10 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
           assistantMessageID: tool.assistantMessageID,
           callID: event.id,
           ...result,
-          outputPaths,
+          ...(artifactRefs.length > 0 ? { artifactRefs } : {}),
+          // Once an opaque receipt exists it is the sole transport identity;
+          // never carry the legacy filesystem path alongside it.
+          ...(artifactRefs.length === 0 && outputPaths.length > 0 ? { outputPaths } : {}),
           ...(provider.executed ? { result: event.result } : {}),
           provider,
         })
@@ -403,9 +476,13 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
         yield* flush()
         assistantActive = false
         if (stepSettlement) return yield* Effect.die("Duplicate step finish")
-        stepSettlement = { finish: event.reason, tokens: tokens(event.usage) }
+        stepSettlement = { finish: event.reason, tokens: tokens(event.usage), usage: event.usage }
+        if (event.reason === "content-filter")
+          yield* failAssistant("The response was blocked by the provider's content filter")
         return
       case "finish":
+        if (stepSettlement && stepSettlement.usage === undefined && event.usage !== undefined)
+          stepSettlement = { ...stepSettlement, tokens: tokens(event.usage), usage: event.usage }
         return
       case "provider-error":
         providerFailed = true
@@ -415,6 +492,10 @@ export const createLLMEventPublisher = (events: EventV2.Interface, input: Input)
   })
 
   return {
+    retainInterruptedOutput: (callID: string, output: ToolOutputStore.BoundResult) => {
+      const tool = tools.get(callID)
+      if (tool && !tool.settled) tool.interruptedOutput = output
+    },
     publish,
     flush,
     failAssistant,

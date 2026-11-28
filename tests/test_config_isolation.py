@@ -44,6 +44,7 @@ def test_arforge_home_isolates_user_configuration(tmp_path):
     workdir.mkdir()
     env = os.environ.copy()
     env["ARFORGE_HOME"] = str(isolated_home)
+    env.pop("ARFORGE_ENV_FILE", None)
     env.pop("DEEPSEEK_MODEL", None)
 
     result = subprocess.run(

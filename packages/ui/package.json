@@ -26,6 +26,7 @@
   ],
   "exports": {
     "./package.json": "./package.json",
+    "./clipboard": "./src/clipboard.ts",
     "./*": "./src/components/*.tsx",
     "./i18n/*": "./src/i18n/*.ts",
     "./hooks": "./src/hooks/index.ts",
@@ -50,7 +51,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsgo --noEmit",
-    "test": "bun test src --only-failures",
+    "test": "bun test --conditions=browser --isolate --preload ../app/happydom.ts src --only-failures",
     "dev": "vite",
     "generate:tailwind": "bun run script/tailwind.ts",
     "generate:v2-theme": "bun run script/build-arforge-default-v2-overrides.ts"

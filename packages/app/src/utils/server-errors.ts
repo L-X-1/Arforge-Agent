@@ -29,11 +29,60 @@ export function formatServerError(error: unknown, translate?: Translator, fallba
   const unwrapped = unwrapNamedError(error)
   if (isConfigInvalidErrorLike(unwrapped)) return parseReadableConfigInvalidError(unwrapped, translate)
   if (isProviderModelNotFoundErrorLike(unwrapped)) return parseReadableProviderModelNotFoundError(unwrapped, translate)
+  const modelMessage = promptModelErrorMessage(unwrapped)
+  if (modelMessage) return modelMessage
   if (error instanceof Error && error.message) return error.message
   if (typeof error === "string" && error) return error
   if (fallback) return fallback
   return tr(translate, "error.chain.unknown", "Unknown error")
 }
+
+export function promptModelErrorMessage(error: unknown) {
+  const value = unwrapNamedError(error)
+  if (typeof value !== "object" || value === null) return
+  if (
+    "_tag" in value && value._tag === "InvalidRequestError" &&
+    "kind" in value && value.kind === "session.prompt.model" &&
+    "message" in value && typeof value.message === "string"
+  )
+    return value.message
+}
+
+/**
+ * HTTP 499 is emitted by the local server when the browser closes a request
+ * while a page is being replaced or unmounted. It is not an actionable server
+ * failure, so bootstrap code can ignore it without hiding other 4xx/5xx
+ * responses. The generated clients keep the status under `error.cause`, while
+ * the SDK interceptor also exposes it in the human-readable error message;
+ * support both shapes and bounded nested causes.
+ */
+export function isClientClosedRequestError(error: unknown): boolean {
+  const seen = new Set<unknown>()
+
+  const visit = (value: unknown, depth: number): boolean => {
+    if (value === null || value === undefined || depth > 4) return false
+    if (typeof value === "string") return clientClosedMessage.test(value)
+    if (typeof value !== "object" && typeof value !== "function") return false
+    if (seen.has(value)) return false
+    seen.add(value)
+
+    const record = value as Record<string, unknown>
+    for (const key of ["status", "statusCode"]) {
+      const status = record[key]
+      if (status === 499 || status === "499") return true
+    }
+
+    if (typeof record.message === "string" && clientClosedMessage.test(record.message)) return true
+    for (const key of ["cause", "error", "response", "body"]) {
+      if (visit(record[key], depth + 1)) return true
+    }
+    return false
+  }
+
+  return visit(error, 0)
+}
+
+const clientClosedMessage = /(?:→|->)\s*499\b|\bHTTP\s*499\b|\bstatus(?:\s+code)?\s*[:=]?\s*499\b/i
 
 function unwrapNamedError(error: unknown): unknown {
   if (error instanceof Error && error.cause && typeof error.cause === "object" && "body" in error.cause) {
@@ -57,10 +106,34 @@ export function isLocalSessionNotFoundError(error: unknown, sessionID: string) {
 }
 
 export function isSessionNotFoundError(error: unknown, sessionID: string) {
+  const matches = (value: unknown) =>
+    typeof value === "object" && value !== null &&
+    "_tag" in value && value._tag === "SessionNotFoundError" &&
+    "sessionID" in value && value.sessionID === sessionID
+  // Solid wraps thrown protocol data in Error.cause at an error boundary.
+  return matches(unwrapNamedError(error)) || (error instanceof Error && matches(error.cause))
+}
+
+export function isMemoryNotFoundError(error: unknown, memoryID: string) {
   const unwrapped = unwrapNamedError(error)
   if (typeof unwrapped !== "object" || unwrapped === null) return false
   const value = unwrapped as Record<string, unknown>
-  return value._tag === "SessionNotFoundError" && value.sessionID === sessionID
+  return value._tag === "MemoryNotFoundError" && value.memoryID === memoryID
+}
+
+export function isGoalNotFoundError(error: unknown, sessionID: string, goalID: string) {
+  const value = unwrapNamedError(error)
+  return typeof value === "object" && value !== null &&
+    "_tag" in value && value._tag === "GoalNotFoundError" &&
+    "sessionID" in value && value.sessionID === sessionID &&
+    "goalID" in value && value.goalID === goalID
+}
+
+export function isSessionShareUnavailable(error: unknown, operation: "share" | "unshare") {
+  const unwrapped = unwrapNamedError(error)
+  if (typeof unwrapped !== "object" || unwrapped === null) return false
+  const value = unwrapped as Record<string, unknown>
+  return value._tag === "ServiceUnavailableError" && value.service === `session.${operation}`
 }
 
 function isConfigInvalidErrorLike(error: unknown): error is ConfigInvalidError {

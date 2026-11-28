@@ -54,6 +54,7 @@ test("delivers server heartbeat without mutating the timeline", async ({ page })
   const timeline = await setupTimeline(page, {
     messages: [userMessage(), assistantMessage([textPart("prt_transport_steady", "steady")])],
   })
+  await timeline.waitForPart("prt_transport_steady")
   const before = await page.locator("[data-timeline-row]").allTextContents()
 
   await timeline.transport.heartbeat()

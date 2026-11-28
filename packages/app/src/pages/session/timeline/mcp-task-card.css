@@ -1,0 +1,62 @@
+[data-component="mcp-task-card"] {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--v2-border-border-muted);
+  border-radius: 8px;
+  color: var(--v2-text-text-base);
+  background: var(--v2-background-bg-layer-01);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+[data-component="mcp-task-card"] [data-slot="mcp-task-summary"],
+[data-component="mcp-task-card"] [data-slot="mcp-task-actions"] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+[data-component="mcp-task-card"] p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+[data-component="mcp-task-card"] [data-slot="mcp-task-form"],
+[data-component="mcp-task-card"] [data-slot="mcp-task-field"] {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+[data-component="mcp-task-card"] [data-slot="mcp-task-form"] {
+  gap: 10px;
+  border-top: 1px solid var(--v2-border-border-muted);
+  padding-top: 8px;
+}
+
+[data-component="mcp-task-card"] :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  color: inherit;
+  border: 1px solid var(--v2-border-border-muted);
+  border-radius: 6px;
+  background: var(--v2-background-bg-base);
+  padding: 4px 7px;
+}
+
+[data-component="mcp-task-card"] :is(input, select):focus-visible,
+[data-component="mcp-task-card"]:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: 2px;
+}
+
+[data-component="mcp-task-card"] [role="alert"] {
+  color: var(--v2-state-fg-danger);
+}

@@ -8,6 +8,8 @@ export const dict = {
   "desktop.dialog.chooseFile": "Виберіть файл",
   "desktop.dialog.saveFile": "Зберегти файл",
 
+  "desktop.openApp.notFound": "Не вдалося знайти застосунок «{{app}}».",
+
   "desktop.updater.checkFailed.title": "Не вдалося перевірити оновлення",
   "desktop.updater.checkFailed.message": "Не вдалося перевірити наявність оновлень",
   "desktop.updater.none.title": "Немає доступних оновлень",

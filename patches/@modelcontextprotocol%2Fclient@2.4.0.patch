@@ -1,0 +1,438 @@
+diff --git a/dist/src-CeKsbNLO.mjs b/dist/src-CeKsbNLO.mjs
+index 4d390185..c5be4fc2 100644
+--- a/dist/src-CeKsbNLO.mjs
++++ b/dist/src-CeKsbNLO.mjs
+@@ -5658,6 +5658,41 @@ let writeNegotiatedProtocolVersion;
+ * `Protocol` is abstract; `Client` and `Server` are the concrete role-specific
+ * implementations most code should use.
+ */
++
++function arforgeTaskRecord(value) {
++	return value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
++}
++
++function arforgeDeclaredTask(capabilities) {
++	const value = capabilities?.extensions?.["io.modelcontextprotocol/tasks"];
++	return arforgeTaskRecord(value) && Object.keys(value).length === 0;
++}
++
++function arforgeTaskResult(raw) {
++	if (!arforgeTaskRecord(raw) || raw.resultType !== "task") return;
++	const { taskId, status, statusMessage, createdAt, lastUpdatedAt, ttlMs, pollIntervalMs, _meta } = raw;
++	const fields = new Set(["resultType", "taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttlMs", "pollIntervalMs", "_meta"]);
++	if (Object.keys(raw).some((key) => !fields.has(key))) return;
++	const timestamp = (value) => {
++		if (typeof value !== "string" || value.length > 40 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) return false;
++		const [year, month, day] = value.slice(0, 10).split("-").map(Number);
++		const calendar = new Date(0);
++		calendar.setUTCFullYear(year, month - 1, day);
++		return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day;
++	};
++	const milliseconds = (value) => Number.isSafeInteger(value) && value >= 0;
++	if (typeof taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(taskId)) return;
++	if (!["working", "input_required", "completed", "cancelled", "failed"].includes(status)) return;
++	if (!timestamp(createdAt) || !timestamp(lastUpdatedAt) || Date.parse(lastUpdatedAt) < Date.parse(createdAt)) return;
++	if (ttlMs !== null && !milliseconds(ttlMs)) return;
++	if (pollIntervalMs !== undefined && !milliseconds(pollIntervalMs)) return;
++	if (statusMessage !== undefined && (typeof statusMessage !== "string" || statusMessage.length > 2_048)) return;
++	if (_meta !== undefined && !arforgeTaskRecord(_meta)) return;
++	return { resultType: "task", taskId, status, createdAt, lastUpdatedAt, ttlMs,
++		...(statusMessage === undefined ? {} : { statusMessage }),
++		...(pollIntervalMs === undefined ? {} : { pollIntervalMs }) };
++}
++
+ var Protocol = class {
+ 	_transport;
+ 	_requestMessageId = 0;
+@@ -6105,6 +6140,18 @@ var Protocol = class {
+ 	_wireCodec() {
+ 		return this._negotiatedWireCodec();
+ 	}
++	async _decodeAuditedModernToolResult(raw) {
++		const codec = this._wireCodec();
++		if (codec.era !== MODERN_WIRE_REVISION || !arforgeTaskRecord(raw) ||
++			(raw.resultType !== undefined && raw.resultType !== "complete"))
++			throw new SdkError(SdkErrorCode.InvalidResult, "Invalid modern terminal tool result");
++		const decoded = codec.decodeResult("tools/call", { ...raw, resultType: "complete" });
++		if (decoded.kind === "invalid") throw decoded.error;
++		if (decoded.kind !== "complete") throw new SdkError(SdkErrorCode.InvalidResult, "Invalid modern terminal tool result");
++		const parsed = await validateStandardSchema(codecResultValidator(codec, "tools/call"), decoded.result);
++		if (!parsed.success) throw new SdkError(SdkErrorCode.InvalidResult, "Invalid modern terminal tool result");
++		return parsed.data;
++	}
+ 	/**
+ 	* Outbound codec resolution: while the negotiated version is still unset
+ 	* (the negotiation window), lifecycle messages are bootstrap-pinned BY
+@@ -6222,7 +6269,20 @@ var Protocol = class {
+ 				if (response instanceof Error) return reject(response);
+ 				let decoded;
+ 				try {
+-					decoded = codec.decodeResult(request.method, response.result);
++					if (options?.arforgeAcceptAuditedModernTask === true && codec.era === MODERN_WIRE_REVISION && request.method === "tools/call"
++                      && options.toolDefinition?.name === request.params?.name
++                      && arforgeDeclaredTask(outbound.params?._meta?.[CLIENT_CAPABILITIES_META_KEY])
++                      && arforgeDeclaredTask(this.getServerCapabilities?.())) {
++                        if (response.result?.resultType === "input_required")
++                          return reject(new SdkError(SdkErrorCode.UnsupportedResultType, "Audited modern task calls do not auto-answer input"));
++                        if (response.result?.resultType === "task") {
++                          const task = arforgeTaskResult(response.result);
++                          return task === undefined
++                            ? reject(new SdkError(SdkErrorCode.InvalidResult, "Invalid modern task response"))
++                            : resolve(task);
++                        }
++                    }
++                    decoded = codec.decodeResult(request.method, response.result);
+ 				} catch (error) {
+ 					return reject(error instanceof Error ? error : new Error(String(error)));
+ 				}
+diff --git a/dist/src-ohtppAR3.cjs b/dist/src-ohtppAR3.cjs
+index 7d931444..bed543ee 100644
+--- a/dist/src-ohtppAR3.cjs
++++ b/dist/src-ohtppAR3.cjs
+@@ -5659,6 +5659,41 @@ let writeNegotiatedProtocolVersion;
+ * `Protocol` is abstract; `Client` and `Server` are the concrete role-specific
+ * implementations most code should use.
+ */
++
++function arforgeTaskRecord(value) {
++	return value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
++}
++
++function arforgeDeclaredTask(capabilities) {
++	const value = capabilities?.extensions?.["io.modelcontextprotocol/tasks"];
++	return arforgeTaskRecord(value) && Object.keys(value).length === 0;
++}
++
++function arforgeTaskResult(raw) {
++	if (!arforgeTaskRecord(raw) || raw.resultType !== "task") return;
++	const { taskId, status, statusMessage, createdAt, lastUpdatedAt, ttlMs, pollIntervalMs, _meta } = raw;
++	const fields = new Set(["resultType", "taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttlMs", "pollIntervalMs", "_meta"]);
++	if (Object.keys(raw).some((key) => !fields.has(key))) return;
++	const timestamp = (value) => {
++		if (typeof value !== "string" || value.length > 40 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) return false;
++		const [year, month, day] = value.slice(0, 10).split("-").map(Number);
++		const calendar = new Date(0);
++		calendar.setUTCFullYear(year, month - 1, day);
++		return calendar.getUTCFullYear() === year && calendar.getUTCMonth() === month - 1 && calendar.getUTCDate() === day;
++	};
++	const milliseconds = (value) => Number.isSafeInteger(value) && value >= 0;
++	if (typeof taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(taskId)) return;
++	if (!["working", "input_required", "completed", "cancelled", "failed"].includes(status)) return;
++	if (!timestamp(createdAt) || !timestamp(lastUpdatedAt) || Date.parse(lastUpdatedAt) < Date.parse(createdAt)) return;
++	if (ttlMs !== null && !milliseconds(ttlMs)) return;
++	if (pollIntervalMs !== undefined && !milliseconds(pollIntervalMs)) return;
++	if (statusMessage !== undefined && (typeof statusMessage !== "string" || statusMessage.length > 2_048)) return;
++	if (_meta !== undefined && !arforgeTaskRecord(_meta)) return;
++	return { resultType: "task", taskId, status, createdAt, lastUpdatedAt, ttlMs,
++		...(statusMessage === undefined ? {} : { statusMessage }),
++		...(pollIntervalMs === undefined ? {} : { pollIntervalMs }) };
++}
++
+ var Protocol = class {
+ 	_transport;
+ 	_requestMessageId = 0;
+@@ -6106,6 +6141,18 @@ var Protocol = class {
+ 	_wireCodec() {
+ 		return this._negotiatedWireCodec();
+ 	}
++	async _decodeAuditedModernToolResult(raw) {
++		const codec = this._wireCodec();
++		if (codec.era !== MODERN_WIRE_REVISION || !arforgeTaskRecord(raw) ||
++			(raw.resultType !== undefined && raw.resultType !== "complete"))
++			throw new SdkError(SdkErrorCode.InvalidResult, "Invalid modern terminal tool result");
++		const decoded = codec.decodeResult("tools/call", { ...raw, resultType: "complete" });
++		if (decoded.kind === "invalid") throw decoded.error;
++		if (decoded.kind !== "complete") throw new SdkError(SdkErrorCode.InvalidResult, "Invalid modern terminal tool result");
++		const parsed = await validateStandardSchema(codecResultValidator(codec, "tools/call"), decoded.result);
++		if (!parsed.success) throw new SdkError(SdkErrorCode.InvalidResult, "Invalid modern terminal tool result");
++		return parsed.data;
++	}
+ 	/**
+ 	* Outbound codec resolution: while the negotiated version is still unset
+ 	* (the negotiation window), lifecycle messages are bootstrap-pinned BY
+@@ -6223,7 +6270,20 @@ var Protocol = class {
+ 				if (response instanceof Error) return reject(response);
+ 				let decoded;
+ 				try {
+-					decoded = codec.decodeResult(request.method, response.result);
++					if (options?.arforgeAcceptAuditedModernTask === true && codec.era === MODERN_WIRE_REVISION && request.method === "tools/call"
++                      && options.toolDefinition?.name === request.params?.name
++                      && arforgeDeclaredTask(outbound.params?._meta?.[_modelcontextprotocol_core_internal.CLIENT_CAPABILITIES_META_KEY])
++                      && arforgeDeclaredTask(this.getServerCapabilities?.())) {
++                        if (response.result?.resultType === "input_required")
++                          return reject(new SdkError(SdkErrorCode.UnsupportedResultType, "Audited modern task calls do not auto-answer input"));
++                        if (response.result?.resultType === "task") {
++                          const task = arforgeTaskResult(response.result);
++                          return task === undefined
++                            ? reject(new SdkError(SdkErrorCode.InvalidResult, "Invalid modern task response"))
++                            : resolve(task);
++                        }
++                    }
++                    decoded = codec.decodeResult(request.method, response.result);
+ 				} catch (error) {
+ 					return reject(error instanceof Error ? error : new Error(String(error)));
+ 				}
+diff --git a/dist/public-CvV4ZHkX.mjs b/dist/public-CvV4ZHkX.mjs
+index fdb69ef9..324d1beb 100644
+--- a/dist/public-CvV4ZHkX.mjs
++++ b/dist/public-CvV4ZHkX.mjs
+@@ -3864,6 +3864,15 @@ var Client = class extends Protocol {
+ 	* ```
+ 	*/
+ 	async callTool(params, options) {
++      if (options?.arforgeAcceptAuditedModernTask === true) {
++        const extension = "io.modelcontextprotocol/tasks";
++        const settings = this.getServerCapabilities()?.extensions?.[extension];
++        if (this.getNegotiatedProtocolVersion() !== "2026-07-28" || !options.toolDefinition || options.toolDefinition.name !== params.name
++            || settings === null || typeof settings !== "object" || Object.getPrototypeOf(settings) !== Object.prototype || Object.keys(settings).length !== 0)
++          throw new SdkError(SdkErrorCode.CapabilityNotSupported, "Audited modern task dispatch is unavailable");
++        params = { ...params, _meta: { ...params._meta, ["io.modelcontextprotocol/clientCapabilities"]: { ...this._capabilities,
++          extensions: { ...this._capabilities.extensions, [extension]: {} } } } };
++      }
+ 		const mirroringActive = this.getProtocolEra() === "modern" && detectProbeEnvironment() !== "browser";
+ 		const buildSendOptions = async () => {
+ 			if (!mirroringActive) return options;
+@@ -3884,13 +3893,7 @@ var Client = class extends Protocol {
+ 			};
+ 		};
+ 		let compiled = options?.toolDefinition === void 0 ? await this._cache.outputValidator(params.name, (tool) => this._compileOutputValidator(tool)).catch((error) => void this._reportStoreError(error)) : this._compileOutputValidator(options.toolDefinition);
+-		const assertCompiled = () => {
+-			if (compiled === void 0 || compiled.ok) return;
+-			const err = compiled.compileError;
+-			const message = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+-			throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool '${params.name}' has an invalid outputSchema: ${message}`);
+-		};
+-		assertCompiled();
++		this._assertAuditedToolSchemaCompiled(params.name, compiled);
+ 		let result;
+ 		try {
+ 			result = await this.request({
+@@ -3908,15 +3911,25 @@ var Client = class extends Protocol {
+ 			await this._cache.evict("tools/list");
+ 			await this.listTools(void 0, refreshOptions).catch((error_) => this._reportStoreError(error_));
+ 			compiled = await this._cache.outputValidator(params.name, (tool) => this._compileOutputValidator(tool)).catch((error_) => void this._reportStoreError(error_));
+-			assertCompiled();
++			this._assertAuditedToolSchemaCompiled(params.name, compiled);
+ 			result = await this.request({
+ 				method: "tools/call",
+ 				params
+ 			}, await buildSendOptions());
+ 		}
++		if (options?.arforgeAcceptAuditedModernTask === true && result?.resultType === "task") return result;
++		return this._validateAuditedStructuredToolOutput(params.name, compiled, result);
++	}
++	_assertAuditedToolSchemaCompiled(toolName, compiled) {
++		if (compiled === void 0 || compiled.ok) return;
++		const err = compiled.compileError;
++		const message = (err instanceof Error ? err.message : String(err)).slice(0, 200);
++		throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool '${toolName}' has an invalid outputSchema: ${message}`);
++	}
++	_validateAuditedStructuredToolOutput(toolName, compiled, result) {
+ 		const validator = compiled !== void 0 && compiled.ok ? compiled.validator : void 0;
+ 		if (validator) {
+-			if (result.structuredContent === void 0 && !result.isError) throw new ProtocolError(ProtocolErrorCode.InvalidRequest, `Tool ${params.name} has an output schema but did not return structured content`);
++			if (result.structuredContent === void 0 && !result.isError) throw new ProtocolError(ProtocolErrorCode.InvalidRequest, `Tool ${toolName} has an output schema but did not return structured content`);
+ 			if (result.structuredContent !== void 0 && !result.isError) try {
+ 				const validationResult = validator(result.structuredContent);
+ 				if (!validationResult.valid) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Structured content does not match the tool's output schema: ${validationResult.errorMessage}`);
+@@ -3927,6 +3940,12 @@ var Client = class extends Protocol {
+ 		}
+ 		return result;
+ 	}
++	async validateAuditedModernToolResult(toolDefinition, raw) {
++		const compiled = this._compileOutputValidator(toolDefinition);
++		this._assertAuditedToolSchemaCompiled(toolDefinition.name, compiled);
++		const result = await this._decodeAuditedModernToolResult(raw);
++		return this._validateAuditedStructuredToolOutput(toolDefinition.name, compiled, result);
++	}
+ 	/**
+ 	* Lists available tools.
+ 	*
+diff --git a/dist/public-C-9H-ftO.cjs b/dist/public-C-9H-ftO.cjs
+index 2427ea1f..c74c1bfb 100644
+--- a/dist/public-C-9H-ftO.cjs
++++ b/dist/public-C-9H-ftO.cjs
+@@ -3867,6 +3867,15 @@ var Client = class extends require_src.Protocol {
+ 	* ```
+ 	*/
+ 	async callTool(params, options) {
++      if (options?.arforgeAcceptAuditedModernTask === true) {
++        const extension = "io.modelcontextprotocol/tasks";
++        const settings = this.getServerCapabilities()?.extensions?.[extension];
++        if (this.getNegotiatedProtocolVersion() !== "2026-07-28" || !options.toolDefinition || options.toolDefinition.name !== params.name
++            || settings === null || typeof settings !== "object" || Object.getPrototypeOf(settings) !== Object.prototype || Object.keys(settings).length !== 0)
++          throw new require_src.SdkError(require_src.SdkErrorCode.CapabilityNotSupported, "Audited modern task dispatch is unavailable");
++        params = { ...params, _meta: { ...params._meta, ["io.modelcontextprotocol/clientCapabilities"]: { ...this._capabilities,
++          extensions: { ...this._capabilities.extensions, [extension]: {} } } } };
++      }
+ 		const mirroringActive = this.getProtocolEra() === "modern" && detectProbeEnvironment() !== "browser";
+ 		const buildSendOptions = async () => {
+ 			if (!mirroringActive) return options;
+@@ -3887,13 +3896,7 @@ var Client = class extends require_src.Protocol {
+ 			};
+ 		};
+ 		let compiled = options?.toolDefinition === void 0 ? await this._cache.outputValidator(params.name, (tool) => this._compileOutputValidator(tool)).catch((error) => void this._reportStoreError(error)) : this._compileOutputValidator(options.toolDefinition);
+-		const assertCompiled = () => {
+-			if (compiled === void 0 || compiled.ok) return;
+-			const err = compiled.compileError;
+-			const message = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+-			throw new require_src.ProtocolError(require_src.ProtocolErrorCode.InvalidParams, `Tool '${params.name}' has an invalid outputSchema: ${message}`);
+-		};
+-		assertCompiled();
++		this._assertAuditedToolSchemaCompiled(params.name, compiled);
+ 		let result;
+ 		try {
+ 			result = await this.request({
+@@ -3911,15 +3914,25 @@ var Client = class extends require_src.Protocol {
+ 			await this._cache.evict("tools/list");
+ 			await this.listTools(void 0, refreshOptions).catch((error_) => this._reportStoreError(error_));
+ 			compiled = await this._cache.outputValidator(params.name, (tool) => this._compileOutputValidator(tool)).catch((error_) => void this._reportStoreError(error_));
+-			assertCompiled();
++			this._assertAuditedToolSchemaCompiled(params.name, compiled);
+ 			result = await this.request({
+ 				method: "tools/call",
+ 				params
+ 			}, await buildSendOptions());
+ 		}
++		if (options?.arforgeAcceptAuditedModernTask === true && result?.resultType === "task") return result;
++		return this._validateAuditedStructuredToolOutput(params.name, compiled, result);
++	}
++	_assertAuditedToolSchemaCompiled(toolName, compiled) {
++		if (compiled === void 0 || compiled.ok) return;
++		const err = compiled.compileError;
++		const message = (err instanceof Error ? err.message : String(err)).slice(0, 200);
++		throw new require_src.ProtocolError(require_src.ProtocolErrorCode.InvalidParams, `Tool '${toolName}' has an invalid outputSchema: ${message}`);
++	}
++	_validateAuditedStructuredToolOutput(toolName, compiled, result) {
+ 		const validator = compiled !== void 0 && compiled.ok ? compiled.validator : void 0;
+ 		if (validator) {
+-			if (result.structuredContent === void 0 && !result.isError) throw new require_src.ProtocolError(require_src.ProtocolErrorCode.InvalidRequest, `Tool ${params.name} has an output schema but did not return structured content`);
++			if (result.structuredContent === void 0 && !result.isError) throw new require_src.ProtocolError(require_src.ProtocolErrorCode.InvalidRequest, `Tool ${toolName} has an output schema but did not return structured content`);
+ 			if (result.structuredContent !== void 0 && !result.isError) try {
+ 				const validationResult = validator(result.structuredContent);
+ 				if (!validationResult.valid) throw new require_src.ProtocolError(require_src.ProtocolErrorCode.InvalidParams, `Structured content does not match the tool's output schema: ${validationResult.errorMessage}`);
+@@ -3930,6 +3943,12 @@ var Client = class extends require_src.Protocol {
+ 		}
+ 		return result;
+ 	}
++	async validateAuditedModernToolResult(toolDefinition, raw) {
++		const compiled = this._compileOutputValidator(toolDefinition);
++		this._assertAuditedToolSchemaCompiled(toolDefinition.name, compiled);
++		const result = await this._decodeAuditedModernToolResult(raw);
++		return this._validateAuditedStructuredToolOutput(toolDefinition.name, compiled, result);
++	}
+ 	/**
+ 	* Lists available tools.
+ 	*
+diff --git a/dist/client-BTIWJvaF.d.mts b/dist/client-BTIWJvaF.d.mts
+index 992c6ac6..1e34aee8 100644
+--- a/dist/client-BTIWJvaF.d.mts
++++ b/dist/client-BTIWJvaF.d.mts
+@@ -548,6 +548,26 @@ interface McpSubscription {
+  * });
+  * ```
+  */
++/** A validated flat SEP-2663 creation receipt on the 2026-07-28 wire. */
++export type AuditedModernTaskResult = {
++  readonly resultType: "task";
++  readonly taskId: string;
++  readonly status: "working" | "input_required" | "completed" | "cancelled" | "failed";
++  readonly statusMessage?: string;
++  readonly createdAt: string;
++  readonly lastUpdatedAt: string;
++  readonly ttlMs: number | null;
++  readonly pollIntervalMs?: number;
++};
++/** The ordinary result uses the SDK's neutral representation. */
++export type AuditedModernToolCallResult = (CallToolResult & { readonly resultType?: never }) | AuditedModernTaskResult;
++/** Opt in only inside the host's reviewed and authorized MCP dispatch. */
++export type AuditedModernTaskCallOptions = CallToolRequestOptions & {
++  readonly arforgeAcceptAuditedModernTask: true;
++  readonly toolDefinition: Tool;
++  readonly allowInputRequired?: false;
++};
++
+ declare class Client extends Protocol<ClientContext> {
+   private _clientInfo;
+   private _serverCapabilities?;
+@@ -1079,7 +1099,10 @@ declare class Client extends Protocol<ClientContext> {
+    * }
+    * ```
+    */
+-  callTool(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<CallToolResult>;
++  callTool(params: CallToolRequest['params'], options: AuditedModernTaskCallOptions): Promise<AuditedModernToolCallResult>;
++  callTool(params: CallToolRequest['params'], options?: CallToolRequestOptions & { readonly arforgeAcceptAuditedModernTask?: false }): Promise<CallToolResult>;
++  /** Validate a completed task's nested tool result with the reviewed definition, without dispatch. */
++  validateAuditedModernToolResult(toolDefinition: Tool, raw: unknown): Promise<CallToolResult>;
+   /**
+    * Lists available tools.
+    *
+diff --git a/dist/index.d.mts b/dist/index.d.mts
+index 37d203d2..46525603 100644
+--- a/dist/index.d.mts
++++ b/dist/index.d.mts
+@@ -2174,6 +2174,8 @@ declare class SSEClientTransport implements Transport {
+   setProtocolVersion(version: string): void;
+ }
+ //#endregion
++export type { AuditedModernTaskCallOptions, AuditedModernTaskResult, AuditedModernToolCallResult } from "./client-BTIWJvaF.mjs";
++
+ //#region src/client/streamableHttp.d.ts
+ /**
+  * Options for starting or authenticating an SSE connection
+diff --git a/dist/client-yR_t4i05.d.cts b/dist/client-yR_t4i05.d.cts
+index 0326e73c..4efe6044 100644
+--- a/dist/client-yR_t4i05.d.cts
++++ b/dist/client-yR_t4i05.d.cts
+@@ -548,6 +548,26 @@ interface McpSubscription {
+  * });
+  * ```
+  */
++/** A validated flat SEP-2663 creation receipt on the 2026-07-28 wire. */
++export type AuditedModernTaskResult = {
++  readonly resultType: "task";
++  readonly taskId: string;
++  readonly status: "working" | "input_required" | "completed" | "cancelled" | "failed";
++  readonly statusMessage?: string;
++  readonly createdAt: string;
++  readonly lastUpdatedAt: string;
++  readonly ttlMs: number | null;
++  readonly pollIntervalMs?: number;
++};
++/** The ordinary result uses the SDK's neutral representation. */
++export type AuditedModernToolCallResult = (CallToolResult & { readonly resultType?: never }) | AuditedModernTaskResult;
++/** Opt in only inside the host's reviewed and authorized MCP dispatch. */
++export type AuditedModernTaskCallOptions = CallToolRequestOptions & {
++  readonly arforgeAcceptAuditedModernTask: true;
++  readonly toolDefinition: Tool;
++  readonly allowInputRequired?: false;
++};
++
+ declare class Client extends Protocol<ClientContext> {
+   private _clientInfo;
+   private _serverCapabilities?;
+@@ -1079,7 +1099,10 @@ declare class Client extends Protocol<ClientContext> {
+    * }
+    * ```
+    */
+-  callTool(params: CallToolRequest['params'], options?: CallToolRequestOptions): Promise<CallToolResult>;
++  callTool(params: CallToolRequest['params'], options: AuditedModernTaskCallOptions): Promise<AuditedModernToolCallResult>;
++  callTool(params: CallToolRequest['params'], options?: CallToolRequestOptions & { readonly arforgeAcceptAuditedModernTask?: false }): Promise<CallToolResult>;
++  /** Validate a completed task's nested tool result with the reviewed definition, without dispatch. */
++  validateAuditedModernToolResult(toolDefinition: Tool, raw: unknown): Promise<CallToolResult>;
+   /**
+    * Lists available tools.
+    *
+diff --git a/dist/index.d.cts b/dist/index.d.cts
+index 12ef7461..9ad6db67 100644
+--- a/dist/index.d.cts
++++ b/dist/index.d.cts
+@@ -2174,6 +2174,8 @@ declare class SSEClientTransport implements Transport {
+   setProtocolVersion(version: string): void;
+ }
+ //#endregion
++export type { AuditedModernTaskCallOptions, AuditedModernTaskResult, AuditedModernToolCallResult } from "./client-yR_t4i05.cjs";
++
+ //#region src/client/streamableHttp.d.ts
+ /**
+  * Options for starting or authenticating an SSE connection

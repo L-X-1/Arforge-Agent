@@ -12,7 +12,7 @@ import { Context, Data, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
 import * as Socket from "effect/unstable/socket/Socket"
-import { InvalidRequestError } from "../errors"
+import { InvalidRequestError, notFound } from "../errors"
 
 // Query fields this middleware reads from the URL. Spread into every
 // endpoint query schema in groups that apply WorkspaceRoutingMiddleware,
@@ -74,9 +74,10 @@ function selectedWorkspaceID(url: URL, sessionWorkspaceID?: WorkspaceV2.ID): Wor
 function selectedV2WorkspaceID(
   url: URL,
   sessionWorkspaceID?: WorkspaceV2.ID,
+  headerWorkspaceID?: string,
 ): WorkspaceV2.ID | typeof InvalidWorkspaceID | undefined {
   if (sessionWorkspaceID) return sessionWorkspaceID
-  const workspaceParam = url.searchParams.get("workspace")
+  const workspaceParam = url.searchParams.get("location[workspace]") ?? url.searchParams.get("workspace") ?? headerWorkspaceID
   if (!workspaceParam) return undefined
   const workspaceID = Schema.decodeUnknownOption(WorkspaceV2.ID)(workspaceParam)
   if (Option.isNone(workspaceID)) return InvalidWorkspaceID
@@ -84,6 +85,9 @@ function selectedV2WorkspaceID(
 }
 
 function defaultDirectory(request: HttpServerRequest.HttpServerRequest, url: URL): string {
+  if (url.pathname.startsWith("/api/")) {
+    return url.searchParams.get("location[directory]") ?? url.searchParams.get("directory") ?? request.headers["x-arforge-directory"] ?? process.cwd()
+  }
   return url.searchParams.get("directory") || request.headers["x-arforge-directory"] || process.cwd()
 }
 
@@ -160,12 +164,13 @@ function planWorkspaceRequest(
 function planRequest(
   request: HttpServerRequest.HttpServerRequest,
   session?: Session.Info,
+  bindSessionWorkspace = false,
 ): Effect.Effect<RequestPlan, never, Workspace.Service> {
   return Effect.gen(function* () {
     const url = requestURL(request)
     const envWorkspaceID = configuredWorkspaceID()
-    const workspaceID = url.pathname.startsWith("/api/")
-      ? selectedV2WorkspaceID(url, session?.workspaceID)
+    const workspaceID = bindSessionWorkspace ? session?.workspaceID : url.pathname.startsWith("/api/")
+      ? selectedV2WorkspaceID(url, session?.workspaceID, request.headers["x-arforge-workspace"])
       : selectedWorkspaceID(url, session?.workspaceID)
     if (workspaceID === InvalidWorkspaceID) return RequestPlan.InvalidWorkspace()
     const workspace = yield* resolveWorkspace(workspaceID, envWorkspaceID)
@@ -219,9 +224,11 @@ function routeHttpApiWorkspace<E>(
 > {
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    const sessionID = getWorkspaceRouteSessionID(requestURL(request))
+    const url = requestURL(request)
+    const sessionID = getWorkspaceRouteSessionID(url)
+    const removingSession = request.method === "DELETE" && /^\/session\/[^/]+\/?$/.test(url.pathname)
     const session = sessionID
-      ? yield* Session.Service.use((svc) => svc.get(sessionID)).pipe(
+      ? yield* Session.Service.use((svc) => removingSession ? svc.getOwned(sessionID) : svc.get(sessionID)).pipe(
           Effect.catchIf(
             (error): error is NotFoundError => NotFoundError.isInstance(error),
             () => Effect.succeed(undefined),
@@ -229,7 +236,10 @@ function routeHttpApiWorkspace<E>(
           Effect.catchDefect(() => Effect.succeed(undefined)),
         )
       : undefined
-    const plan = yield* planRequest(request, session)
+    if (removingSession && !session) {
+      return HttpServerResponse.jsonUnsafe(notFound("Session not found"), { status: 404 })
+    }
+    const plan = yield* planRequest(request, session, removingSession)
     return yield* routeWorkspace(client, effect, plan)
   })
 }

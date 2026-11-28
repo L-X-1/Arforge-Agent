@@ -1,4 +1,4 @@
-import { Component, createMemo } from "solid-js"
+import { Component, createMemo, onCleanup } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
@@ -11,6 +11,11 @@ import { extractPromptFromParts } from "@/utils/prompt"
 import type { TextPart as SDKTextPart } from "@arforge-ai/sdk/v2/client"
 import { base64Encode } from "@arforge-ai/core/util/encode"
 import { useLanguage } from "@/context/language"
+import { ServerConnection } from "@/context/server"
+import { useServerSDK } from "@/context/server-sdk"
+import { sessionHref } from "@/utils/session-route"
+import { SessionForkStorageError } from "@/utils/session-fork"
+import { useScopedSessionFork } from "@/utils/scoped-session-fork"
 
 interface ForkableMessage {
   id: string
@@ -27,9 +32,16 @@ export const DialogFork: Component = () => {
   const navigate = useNavigate()
   const sync = useSync()
   const sdk = useSDK()
+  const serverSDK = useServerSDK()
   const prompt = usePrompt()
   const dialog = useDialog()
   const language = useLanguage()
+  let alive = true
+  let pending = false
+  const forkSession = useScopedSessionFork()
+  onCleanup(() => {
+    alive = false
+  })
 
   const messages = createMemo((): ForkableMessage[] => {
     const sessionID = params.id
@@ -56,28 +68,45 @@ export const DialogFork: Component = () => {
   })
 
   const handleSelect = (item: ForkableMessage | undefined) => {
-    if (!item) return
+    if (!item || pending) return
 
     const sessionID = params.id
     if (!sessionID) return
+    const dialogID = dialog.active?.id
+    if (!dialogID) return
+    const source = sdk()
+    const server = serverSDK().server
+    const serverKey = ServerConnection.key(server)
+    const workspaceID = sync().session.get(sessionID)?.workspaceID
+    const current = () => alive && dialog.active?.id === dialogID && params.id === sessionID && sdk() === source
 
     const parts = sync().data.part[item.id] ?? []
     const restored = extractPromptFromParts(parts, {
-      directory: sdk().directory,
+      directory: source.directory,
       attachmentName: language.t("common.attachment"),
     })
-    const dir = base64Encode(sdk().directory)
+    const dir = base64Encode(source.directory)
 
-    sdk()
-      .api.session.fork({ sessionID, messageID: item.id })
-      .then((forked) => {
+    pending = true
+    void forkSession(
+      { server, protocol: source.protocol, directory: source.directory, workspaceID, sessionID, messageID: item.id },
+      (branchID) => source.api.session.fork({ sessionID, messageID: item.id, branchID }),
+      current,
+      (forked) => {
         dialog.close()
-        prompt.set(restored, undefined, { dir, id: forked.id })
-        navigate(`/${dir}/session/${forked.id}`)
-      })
+        navigate(sessionHref(serverKey, forked.id))
+      },
+      (forked) => prompt.seedEmpty(restored, { dir, id: forked.id }, current),
+    )
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err)
+        if (!current()) return
+        const message = err instanceof SessionForkStorageError
+          ? language.t("session.fork.storageUnavailable")
+          : err instanceof Error ? err.message : String(err)
         showToast({ title: language.t("common.requestFailed"), description: message })
+      })
+      .finally(() => {
+        pending = false
       })
   }
 

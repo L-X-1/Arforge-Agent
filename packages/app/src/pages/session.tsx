@@ -4,6 +4,7 @@ import { useDialog } from "@arforge-ai/ui/context/dialog"
 import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"
 import {
   batch,
+  lazy,
   ErrorBoundary,
   onCleanup,
   Show,
@@ -24,7 +25,8 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { debounce } from "@solid-primitives/scheduled"
 import { useLocal } from "@/context/local"
 import { FileProvider, selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
-import { createStore } from "solid-js/store"
+import { createStore, reconcile, unwrap } from "solid-js/store"
+import { isConflictError } from "@arforge-ai/client/promise"
 import type { SessionReviewLineComment } from "@arforge-ai/session-ui/session-review"
 import { ResizeHandle } from "@arforge-ai/ui/resize-handle"
 import { Select } from "@arforge-ai/ui/select"
@@ -32,6 +34,9 @@ import { SelectV2 } from "@arforge-ai/ui/v2/select-v2"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@arforge-ai/ui/scroll-view"
 import { Tabs } from "@arforge-ai/ui/tabs"
 import { ButtonV2 } from "@arforge-ai/ui/v2/button-v2"
+import { IconButtonV2 } from "@arforge-ai/ui/v2/icon-button-v2"
+import { Icon as IconV2 } from "@arforge-ai/ui/v2/icon"
+import { TooltipV2 } from "@arforge-ai/ui/v2/tooltip-v2"
 import { createAutoScroll } from "@arforge-ai/ui/hooks"
 import { previewSelectedLines } from "@arforge-ai/session-ui/pierre/selection-bridge"
 import { Button } from "@arforge-ai/ui/button"
@@ -52,28 +57,48 @@ import { useNotification } from "@/context/notification"
 import { PromptProvider, usePrompt } from "@/context/prompt"
 import { usePlatform } from "@/context/platform"
 import { SDKProvider, useSDK } from "@/context/sdk"
-import { useServerSDK } from "@/context/server-sdk"
+import { useServerSDK, type ServerSDK } from "@/context/server-sdk"
 import { ServerConnection, serverName, useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
-import { useTabs } from "@/context/tabs"
+import { DraftTabsScopeProvider, useTabs, type Tab } from "@/context/tabs"
+import { activeDraftID, captureDraftForSource, sameDraftSource } from "@/pages/home-compose/home-draft-state"
 import { TerminalProvider, useTerminal } from "@/context/terminal"
 import { PromptInput } from "@/components/prompt-input"
+import type { QueuedPromptWriter } from "@/components/prompt-input/contracts"
+import { EditRequestID } from "@arforge-ai/schema/session-input"
 import { PromptInputV2Composer, usePromptInputV2Controller } from "@/components/prompt-input-v2"
 import { useSettingsCommand } from "@/components/settings-dialog"
 import { setCursorPosition } from "@/components/prompt-input/editor-dom"
 import { promptLength } from "@/components/prompt-input/history"
-import { durableFollowupPrompt, type FollowupDraft } from "@/components/prompt-input/submit"
+import { isCurrentFollowupAction } from "./session/composer/session-followup-action"
+import {
+  durableFollowupPrompt,
+  matchesQueuedDraft,
+  promptQueueSubmitting,
+  type FollowupDraft,
+} from "@/components/prompt-input/submit"
 import type { OperationsApi } from "@/utils/server"
+import { queuedActionReview, queuedEditReview } from "@/utils/queued-edit-review"
+import { isTransientBootstrapReadError } from "@/context/global-sync/bootstrap-read"
+import { queuedEditReceiptText, queuedRemovalText, readQueuedActionReceipt, readQueuedEditReceipt } from "@/utils/queued-action-receipt"
 import {
   createPromptInputController,
   createSessionComposerController,
   createSessionComposerRegionController,
   SessionComposerRegion,
 } from "@/pages/session/composer"
-import { createOpenReviewFile, createSessionTabs, createSizing, shouldShowFileTree } from "@/pages/session/helpers"
-import { MessageTimeline } from "@/pages/session/timeline/message-timeline"
+import {
+  SESSION_OPEN_FILE_TAB,
+  createOpenReviewFile,
+  createSessionTabs,
+  queuedPromptParts,
+  createSizing,
+  shouldShowFileTree,
+} from "@/pages/session/helpers"
+import { MessageTimeline, type ReplyRegenerationState } from "@/pages/session/timeline/message-timeline"
 import { createTimelineModel } from "@/pages/session/timeline/model"
+import { createHistoryLoadGuard } from "@/pages/session/timeline/history-load"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { restorePromptModel, syncPromptModel, syncSessionModel } from "@/pages/session/session-model-helpers"
@@ -82,11 +107,14 @@ import {
   SESSION_PANEL_WIDTH_MIN,
   sessionPanelWidthMin,
   sessionPanelWidthMax,
+  sessionPanelNeedsFullWorkbench,
 } from "@/pages/session/session-panel-width"
 import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { SessionExecutionDock } from "@/pages/session/session-execution-dock"
-import { buildExecutionTrace, type ExecutionTraceStep } from "@/pages/session/execution-trace-model"
-import { sessionPanelLayout } from "@/pages/session/session-panel-layout"
+import { SessionExecutionOverlay } from "@/pages/session/session-execution-overlay"
+import { SessionExecutionStatusBar } from "@/pages/session/session-execution-status-bar"
+import { buildExecutionTrace, executionPhaseLabel, executionToolKey } from "@/pages/session/execution-trace-model"
+import { projectExecutionEvidence } from "@/pages/session/execution-evidence"
 import { SessionReviewEmptyChangesV2 } from "@arforge-ai/session-ui/v2/session-review-empty-changes-v2"
 import { SessionReviewEmptyNoGitV2 } from "@arforge-ai/session-ui/v2/session-review-empty-no-git-v2"
 import { SessionReviewV2SidebarToggle } from "@arforge-ai/session-ui/v2/session-review-v2"
@@ -100,20 +128,22 @@ import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { Identifier } from "@/utils/id"
 import { diffs as list } from "@/utils/diffs"
-import { Persist, persisted } from "@/utils/persist"
+import { Persist, persisted, principalStorage } from "@/utils/persist"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
+import { showControlOperationStatusNotice } from "@/utils/control-operation-notice"
+import { useControlApprovalLauncher } from "@/components/control-approval/control-approval-center"
+import { requestSessionRevert, requestSessionUnrevert } from "@/utils/session-revert-control"
 import { legacySessionHref, requireServerKey, sessionHref } from "@/utils/session-route"
 import { useUsageExceededDialogs } from "./session/usage-exceeded-dialogs"
 import { createSessionOwnership } from "./session/session-ownership"
-import { createSessionLineage } from "./session/session-lineage"
+import { createSessionLineage, SessionLineageReadError } from "./session/session-lineage"
 import { createSessionGoalController } from "./session/goal/session-goal-controller"
 import { SessionGoalDock } from "./session/goal/session-goal-dock"
 
 type FollowupItem = FollowupDraft & { id: string }
 type DurableFollowupItem = Awaited<ReturnType<OperationsApi["sessions"]["promptQueueList"]>>[number]
 type FollowupEdit = Pick<FollowupItem, "id" | "prompt" | "context">
-const emptyFollowups: FollowupItem[] = []
 
 type ChangeMode = "git" | "branch" | "turn"
 type VcsMode = "git" | "branch"
@@ -128,33 +158,74 @@ function isCurrentSessionNotFoundError(error: unknown, sessionID: string | undef
   return isSessionNotFoundError(error, sessionID) || isLocalSessionNotFoundError(error, sessionID)
 }
 
-async function runPromptRollbackMutation<T, R>(input: {
-  capturePrompt: () => { current: () => T[]; set: (value: T[]) => void; reset: () => void }
-  optimistic: (prompt: { set: (value: T[]) => void; reset: () => void }) => void
-  request: () => Promise<R>
-  complete: (result: R) => void
-  rollback: () => void
-  fail: (error: unknown) => void
-}) {
-  const prompt = input.capturePrompt()
-  const previous = prompt.current().slice()
-  batch(() => input.optimistic(prompt))
-  await input
-    .request()
-    .then(input.complete)
-    .catch((error) => {
-      batch(() => {
-        input.rollback()
-        prompt.set(previous)
-      })
-      input.fail(error)
-    })
-}
+const CompatibilityNewSessionPage = lazy(() => import("./new-session"))
 
 export function SessionPage() {
+  const params = useParams()
+  const [search] = useSearchParams<{ draftId?: string }>()
+  const location = useLocation()
+  const settings = useSettings()
+  const tabs = useTabs()
+  const sdk = useSDK()
+  const server = useServerSDK()
+  const compatibilityDraft = () => settings.general.newLayoutDesigns() && !params.id && !!search.draftId
+  const draft = createMemo(
+    () => {
+      if (!compatibilityDraft() || !tabs.ready()) return
+      // Removal during atomic promotion/close retires this owner while the
+      // existing Tabs action navigates; do not resurrect the removed draft.
+      if (!tabs.store.some((tab) => tab.type === "draft" && tab.draftID === search.draftId)) return
+      return {
+        tab: captureDraftForSource(tabs.store, search.draftId!, {
+          server: ServerConnection.key(server().server),
+          directory: sdk().directory,
+        }),
+        source: server(),
+        directorySource: sdk(),
+      }
+    },
+    undefined,
+    {
+      equals: (left, right) =>
+        !!left &&
+        !!right &&
+        left.tab.draftID === right.tab.draftID &&
+        sameDraftSource(left.tab, right.tab) &&
+        left.source === right.source &&
+        left.directorySource === right.directorySource,
+    },
+  )
   return (
     <SessionProviders>
-      <Page />
+      <Show
+        when={compatibilityDraft()}
+        fallback={
+          <SessionPromptProviders>
+            <Page />
+          </SessionPromptProviders>
+        }
+      >
+        <Show when={draft()} keyed>
+          {(owner) => {
+            const lifetime = createSessionOwnership(() => owner.tab.draftID).capture()
+            return (
+              <DraftTabsScopeProvider
+                draft={owner.tab}
+                active={() =>
+                  lifetime.current() &&
+                  activeDraftID(location.pathname, location.search) === owner.tab.draftID &&
+                  server() === owner.source &&
+                  sdk() === owner.directorySource
+                }
+              >
+                <SessionPromptProviders>
+                  <CompatibilityNewSessionPage />
+                </SessionPromptProviders>
+              </DraftTabsScopeProvider>
+            )
+          }}
+        </Show>
+      </Show>
     </SessionProviders>
   )
 }
@@ -190,20 +261,42 @@ export function SessionRouteErrorBoundary(
   const settings = useSettings()
   return (
     <ErrorBoundary
-      fallback={(error) =>
-        settings.general.newLayoutDesigns() ? (
+      fallback={(error, reset) => {
+        const readError = error instanceof SessionLineageReadError ? error : undefined
+        const retry = () => {
+          if (readError && readError.sessionID === props.sessionID) reset()
+        }
+        const recovery = () => readError && <SessionReadRetry error={readError.cause} retry={retry} />
+        if (!settings.general.newLayoutDesigns()) return recovery() || <ErrorPage error={error} />
+        return (
           <SessionRouteFrame padded={props.padded}>
             <SessionPanelFrame newLayout raised={!!props.sessionID}>
-              <SessionErrorFallback error={error} sessionID={props.sessionID} serverKey={props.serverKey} />
+              {recovery() || <SessionErrorFallback error={error} sessionID={props.sessionID} serverKey={props.serverKey} />}
             </SessionPanelFrame>
           </SessionRouteFrame>
-        ) : (
-          <ErrorPage error={error} />
         )
-      }
+      }}
     >
       {props.children}
     </ErrorBoundary>
+  )
+}
+
+function SessionReadRetry(props: { error: unknown; retry: () => void }) {
+  const language = useLanguage()
+  return (
+    <div class="flex-1 min-h-0 h-full px-6 flex flex-col items-center justify-center gap-3 text-center">
+      <div role="alert" class="flex flex-col items-center gap-3 text-13-regular text-text-weak">
+        <p>{language.t("common.loadMoreFailedRetry")}</p>
+        <ButtonV2 variant="neutral" size="normal" onClick={props.retry}>
+          {language.t("common.retry")}
+        </ButtonV2>
+      </div>
+      <details class="max-w-full text-12-regular text-text-weak">
+        <summary>{language.t("error.page.details.label")}</summary>
+        <p class="break-words">{formatServerError(props.error, language.t)}</p>
+      </details>
+    </div>
   )
 }
 
@@ -211,6 +304,7 @@ function SessionErrorFallback(props: { error: unknown; sessionID?: string; serve
   const language = useLanguage()
   const server = useServer()
   const tabs = useTabs()
+  const navigate = useNavigate()
   const displayServer = createMemo(() => {
     const key = props.serverKey ?? server.key
     const conn = server.list.find((item) => ServerConnection.key(item) === key)
@@ -218,7 +312,11 @@ function SessionErrorFallback(props: { error: unknown; sessionID?: string; serve
   })
   const closeTab = () => {
     if (!props.sessionID) return
-    tabs.removeSessionTab({ server: props.serverKey ?? server.key, sessionId: props.sessionID })
+    const key = props.serverKey ?? server.key
+    const sessionID = props.sessionID
+    const registered = tabs.store.some((tab) => tab.type === "session" && tab.server === key && tab.sessionId === sessionID)
+    tabs.removeSessionTab({ server: key, sessionId: sessionID })
+    if (!registered) navigate("/", { replace: true })
   }
   if (isCurrentSessionNotFoundError(props.error, props.sessionID)) {
     return (
@@ -325,12 +423,16 @@ function MarkSessionNotificationsViewed(props: { sessionID?: () => string | unde
 function SessionProviders(props: ParentProps) {
   return (
     <TerminalProvider>
-      <FileProvider>
-        <PromptProvider>
-          <CommentsProvider>{props.children}</CommentsProvider>
-        </PromptProvider>
-      </FileProvider>
+      <FileProvider>{props.children}</FileProvider>
     </TerminalProvider>
+  )
+}
+
+function SessionPromptProviders(props: ParentProps) {
+  return (
+    <PromptProvider>
+      <CommentsProvider>{props.children}</CommentsProvider>
+    </PromptProvider>
   )
 }
 
@@ -340,7 +442,6 @@ function SessionRouteFrame(props: ParentProps<{ padded?: boolean }>) {
     <div
       class="relative size-full overflow-hidden flex flex-col"
       classList={{
-        "rounded-tl-[16px] rounded-bl-[16px]": props.padded && settings.general.newLayoutDesigns(),
         "p-2": props.padded && !settings.general.newLayoutDesigns(),
       }}
     >
@@ -373,11 +474,13 @@ export default function Page() {
   const sync = useSync()
   const queryClient = useQueryClient()
   const dialog = useDialog()
+  const controlApproval = useControlApprovalLauncher()
   const language = useLanguage()
   const sdk = useSDK()
   const serverSDK = useServerSDK()
   const settings = useSettings()
   const platform = usePlatform()
+  const controlOptions = { storage: principalStorage(platform) }
   const prompt = usePrompt()
   const comments = useComments()
   const command = useCommand()
@@ -386,10 +489,30 @@ export default function Page() {
   const location = useLocation()
   const navigate = useNavigate()
   const { params, sessionKey, workspaceKey, tabs, view } = useSessionLayout()
+  createEffect(() => {
+    if (params.id) controlApproval.registerLocation(sdk().directory, serverSDK().scope)
+  })
   const reviewMode = () => view().review.mode() ?? "git"
   const reviewFile = () => view().review.file()
   const sessionOwnership = createSessionOwnership(sessionKey)
+  const [replyRegeneration, setReplyRegeneration] = createStore<ReplyRegenerationState>({})
+  createComputed(on(sessionOwnership.key, () => {
+    setReplyRegeneration({ recovery: undefined, pending: undefined })
+  }, { defer: true }))
   const newSessionDesign = createMemo(() => settings.general.newLayoutDesigns())
+  const tabsContext = useTabs()
+  const server = useServer()
+
+  const closeTab = () => {
+    if (params.id) {
+      // Close session tab
+      tabsContext.removeSessionTab({ server: server.key, sessionId: params.id })
+    } else {
+      // Close draft tab (new session page)
+      const draftIndex = tabsContext.store.findIndex((t: Tab) => t.type === "draft" && t.server === server.key)
+      if (draftIndex !== -1) tabsContext.closeTab(draftIndex)
+    }
+  }
 
   createEffect(() => {
     if (!prompt.ready()) return
@@ -405,6 +528,8 @@ export default function Page() {
   const [ui, setUi] = createStore({
     pendingMessage: undefined as string | undefined,
     reviewSnap: false,
+    workbenchFull: false,
+    viewportHeight: typeof window === "undefined" ? 1000 : (window.visualViewport?.height ?? window.innerHeight),
     scrollGesture: 0,
     scroll: {
       overflow: false,
@@ -413,12 +538,25 @@ export default function Page() {
     },
   })
 
+  const terminalHeightMax = () => ui.viewportHeight * 0.6
+  const terminalEffectiveHeight = () => Math.min(layout.terminal.height(), terminalHeightMax())
+
   const composer = createSessionComposerController()
   const sessionGoal = createSessionGoalController({ sessionID: () => params.id })
+  const [queueEditRecovery, setQueueEditRecovery] = createSignal<{
+    current: () => boolean
+    check: () => Promise<void>
+    checking: boolean
+  }>()
+  const pendingQueueEdit = () => {
+    const pending = queueEditRecovery()
+    return pending?.current() ? pending : undefined
+  }
   const inputController = createPromptInputController({
     sessionKey,
     sessionID: () => params.id,
     queryOptions: serverSync().queryOptions,
+    submissionBlocked: () => !!pendingQueueEdit(),
   })
 
   const workspaceTabs = createMemo(() => layout.tabs(workspaceKey))
@@ -463,18 +601,69 @@ export default function Page() {
 
   const isDesktop = createMediaQuery("(min-width: 768px)")
   const size = createSizing()
-  const [executionDock, setExecutionDock] = createStore({ opened: false })
-  const executionDockVisible = createMemo(() => newSessionDesign() && isDesktop() && !!params.id)
+  const [executionDock, setExecutionDock] = createStore<{
+    opened: boolean
+    origin?: HTMLElement
+    current?: () => boolean
+  }>({ opened: false })
+  const executionDockVisible = createMemo(() => newSessionDesign() && !!params.id)
+  const setExecutionOpened = (opened: boolean) => {
+    if (!opened) {
+      setExecutionDock("opened", false)
+      return
+    }
+    const owner = sessionOwnership.capture()
+    const source = serverSDK()
+    const active = document.activeElement
+    const origin =
+      active instanceof HTMLElement && active.closest('[role="menu"]')
+        ? (document.querySelector<HTMLElement>('[data-component="session-titlebar-actions"] .session-titlebar-menu') ??
+          undefined)
+        : active instanceof HTMLElement && active !== document.body
+          ? active
+          : undefined
+    setExecutionDock({ opened: true, origin, current: () => owner.current() && source === serverSDK() })
+  }
+  createEffect(() => {
+    if (executionDock.opened && !executionDock.current?.()) setExecutionDock("opened", false)
+  })
   const executionTrace = createMemo(() => {
     const sessionID = params.id
-    if (!sessionID) return { steps: [] as ExecutionTraceStep[], status: "idle" as const }
     return buildExecutionTrace({
-      messages: sync().data.message[sessionID] ?? [],
+      messages: sessionID ? sync().data.message[sessionID] ?? [] : [],
       parts: (messageID) => sync().data.part[messageID] ?? [],
-      status: sync().data.session_status[sessionID] ?? { type: "idle" },
+      status: sessionID ? sync().data.session_status[sessionID] ?? { type: "idle" } : { type: "idle" },
+      permission: composer.permissionRequest(),
     })
   })
-  const executionRunning = createMemo(() => executionTrace().status !== "idle")
+  const executionEvidence = createMemo(() => projectExecutionEvidence([executionTrace()], sdk().directory))
+  const executionRunning = createMemo(() => executionTrace().status !== "idle" || executionTrace().phase === "approval")
+  const executionStatusLabel = createMemo(() => {
+    const chinese = language.locale().startsWith("zh")
+    if (executionTrace().phase === "approval") return executionPhaseLabel("approval", chinese)
+    if (composer.permissionRequest()) return chinese ? "等待你批准权限" : "Waiting for your permission"
+    if (composer.questionRequest()) return chinese ? "等待你回答问题" : "Waiting for your answer"
+    return executionPhaseLabel(executionTrace().phase, chinese)
+  })
+  const reviewExecutionApproval = (requestID: string) => {
+    const approval = executionTrace().approval
+    if (approval?.request.id !== requestID || !executionDock.current?.()) return
+    const owner = sessionOwnership.capture()
+    const source = serverSDK()
+    setExecutionOpened(false)
+    requestAnimationFrame(() => {
+      if (!owner.current() || source !== serverSDK()) return
+      const request = composer.permissionRequest()
+      const activeApproval = executionTrace().approval
+      if (request?.id !== requestID || request.sessionID !== approval.request.sessionID ||
+        !activeApproval || executionToolKey(activeApproval.tool) !== executionToolKey(approval.tool)) return
+      const target = promptDock?.querySelector<HTMLElement>("[data-session-permission-request]")
+      if (target?.dataset.sessionPermissionRequest !== requestID ||
+        target.dataset.sessionPermissionSession !== request.sessionID || !target.isConnected) return
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: "nearest" })
+    })
+  }
   const desktopReviewOpen = createMemo(() => isDesktop() && view().reviewPanel.opened())
   const desktopV2ReviewOpen = createMemo(() => newSessionDesign() && desktopReviewOpen() && !!params.id)
   const terminalOpen = createMemo(() => view().terminal.opened())
@@ -499,26 +688,44 @@ export default function Page() {
       }),
   )
   const desktopSessionResizeOpen = createMemo(() =>
-    newSessionDesign() ? desktopV2ReviewOpen() || desktopTerminalOpen() : desktopReviewOpen(),
+    newSessionDesign() ? desktopV2ReviewOpen() || desktopFileTreeOpen() : desktopReviewOpen(),
   )
   const desktopSidePanelOpen = createMemo(() => desktopSessionResizeOpen() || desktopFileTreeOpen())
+  let workbenchDivider: HTMLDivElement | undefined
   let panelRow: HTMLDivElement | undefined
   const [panelRowWidth, setPanelRowWidth] = createSignal<number>()
   createResizeObserver(
     () => panelRow,
     ({ width }) => setPanelRowWidth(width),
   )
+  createEffect(
+    on(
+      () => [serverSDK(), sessionKey()] as const,
+      () => setUi("workbenchFull", false),
+      { defer: true },
+    ),
+  )
   const splitReview = createMemo(
-    () => (newSessionDesign() ? desktopV2ReviewOpen() : desktopReviewOpen()) && layout.review.diffStyle() === "split",
+    () =>
+      (newSessionDesign() ? desktopV2ReviewOpen() : desktopReviewOpen()) &&
+      layout.review.diffStylePreference() === "split",
   )
   // The observer reports the content-box width, which already excludes the row
   // padding; only the flex gap between the panels remains to subtract.
   const sessionPanelAvailable = createMemo(() => {
     const width = panelRowWidth()
     if (width === undefined) return undefined
-    const dock = executionDockVisible() && executionDock.opened ? Math.min(380, width * 0.36) : 0
-    return width - (settings.general.newLayoutDesigns() ? 12 : 0) - dock
+    const dockOpen = isDesktop() && executionDockVisible() && executionDock.opened
+    const dock = dockOpen ? Math.min(380, width * 0.36) : 0
+    return width - (settings.general.newLayoutDesigns() && !dockOpen ? 12 : 0) - dock
   })
+  const compactWorkbench = createMemo(
+    () =>
+      newSessionDesign() &&
+      isDesktop() &&
+      desktopSidePanelOpen() &&
+      sessionPanelNeedsFullWorkbench({ available: sessionPanelAvailable(), hasSession: !!params.id }),
+  )
   const sessionPanelMax = createMemo(() => {
     const available = sessionPanelAvailable()
     if (available === undefined) return 1000
@@ -533,15 +740,16 @@ export default function Page() {
   // instead of the review pane, without overwriting the persisted width.
   const sessionPanelResizedWidth = createMemo(() =>
     clampSessionPanelWidth({
-      width: layout.session.width(),
+      width: layout.session.widthPreference() ?? Math.max(320, (sessionPanelAvailable() ?? 1200) - 440),
       available: sessionPanelAvailable(),
       split: splitReview(),
     }),
   )
   const sessionPanelWidth = createMemo(() => {
+    if (newSessionDesign() && (ui.workbenchFull || compactWorkbench()) && desktopSidePanelOpen()) return "0px"
     const row = panelRowWidth()
     const dockWidth =
-      executionDockVisible() && executionDock.opened
+      isDesktop() && executionDockVisible() && executionDock.opened
         ? Math.min(380, (row ?? (typeof window === "undefined" ? 1200 : window.innerWidth)) * 0.36)
         : 0
     const dockOffset = dockWidth ? dockWidth : 0
@@ -550,13 +758,6 @@ export default function Page() {
     return `calc(100% - ${layout.fileTree.width() + dockOffset}px)`
   })
   const centered = createMemo(() => isDesktop() && (newSessionDesign() || !desktopReviewOpen()))
-  const desktopV2PanelLayout = createMemo(() =>
-    sessionPanelLayout({
-      review: desktopV2ReviewOpen(),
-      terminal: desktopTerminalOpen(),
-      files: desktopFileTreeOpen(),
-    }),
-  )
 
   function normalizeTab(tab: string) {
     if (!tab.startsWith("file://")) return tab
@@ -589,9 +790,19 @@ export default function Page() {
     normalizeTab,
     review: reviewTab,
     hasReview: canReview,
+    fileBrowser: () => newSessionDesign() && !!params.id,
   })
   const activeTab = tabState.activeTab
   const activeFileTab = tabState.activeFileTab
+  const narrowWorkbenchOpen = createMemo(
+    () =>
+      newSessionDesign() &&
+      !isDesktop() &&
+      !!params.id &&
+      view().reviewPanel.opened() &&
+      (!!activeFileTab() || activeTab() === SESSION_OPEN_FILE_TAB || activeTab() === "context"),
+  )
+  const fullWorkbench = createMemo(() => ui.workbenchFull || compactWorkbench() || narrowWorkbenchOpen())
   const revertMessageID = createMemo(() => info()?.revert?.messageID)
   const timeline = createTimelineModel({ sessionID: () => params.id, revertMessageID })
   const historyLoading = timeline.history.loading
@@ -600,6 +811,11 @@ export default function Page() {
   const messages = timeline.messages
   const messagesReady = timeline.ready
   const sessionSync = timeline.resource
+  const initialHistoryError = () => {
+    if (!params.id || messagesReady() || sessionSync.state !== "errored") return
+    const error: unknown = sessionSync.error
+    if (!isCurrentSessionNotFoundError(error, params.id)) return error
+  }
   const userMessages = timeline.userMessages
   const visibleUserMessages = timeline.visibleUserMessages
 
@@ -617,7 +833,7 @@ export default function Page() {
       () => {
         const msg = lastUserMessage()
         if (!msg) return
-        syncSessionModel(local, msg)
+        syncSessionModel(local, msg, prompt)
       },
     ),
   )
@@ -661,7 +877,18 @@ export default function Page() {
       failed: Record<string, string | undefined>
       paused: Record<string, boolean | undefined>
       edit: Record<string, FollowupEdit | undefined>
-      editTarget: Record<string, { id: string; admittedSeq: number } | undefined>
+      editTarget: Record<
+        string,
+        | {
+            id: string
+            admittedSeq: number
+            editRevision?: string
+            generation?: string
+            useDefaultVariant?: boolean
+            prompt?: DurableFollowupItem["prompt"]
+          }
+        | undefined
+      >
     }>({
       items: {},
       drafts: {},
@@ -730,26 +957,24 @@ export default function Page() {
     const mode = reviewMode()
     if (mode === "git" || mode === "branch") return mode
   })
-  const vcsKey = createMemo(
+  const vcsSourceKey = createMemo(
     () =>
-      ["session-vcs", sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
+      [serverSDK().scope, sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
   )
+  const vcsKey = () => ["session-vcs", ...vcsSourceKey()] as const
   const vcsQuery = createQuery(() => {
     const mode = vcsMode()
     const enabled = wantsReview() && sync().project?.vcs === "git"
+    const source = sdk()
 
     return {
       queryKey: [...vcsKey(), mode] as const,
       enabled,
+      retry: false,
       queryFn: mode
         ? () =>
-            sdk()
-              .api.vcs.diff({ location: { directory: sdk().directory }, mode: mode === "git" ? "working" : mode })
+            source.api.vcs.diff({ location: { directory: source.directory }, mode: mode === "git" ? "working" : mode })
               .then((result) => result.data)
-              .catch((error) => {
-                console.debug("[session-review] failed to load vcs diff", { mode, error })
-                return []
-              })
         : skipToken,
     }
   })
@@ -771,6 +996,11 @@ export default function Page() {
   const reviewReady = () => {
     if (reviewMode() === "git" || reviewMode() === "branch") return !vcsQuery.isPending
     return true
+  }
+  const reviewReadFailed = () => vcsMode() !== undefined && vcsQuery.isError
+  const retryReviewRead = () => {
+    if (!reviewReadFailed() || vcsQuery.isFetching) return
+    void vcsQuery.refetch({ cancelRefetch: false })
   }
   // Warm the first diff right after the review list arrives so opening the
   // panel does not stall on a per-file request when the user selects it.
@@ -796,7 +1026,7 @@ export default function Page() {
     const request = (scope: string, context?: number) =>
       queryClient
         .fetchQuery({
-          queryKey: [serverSDK().scope, ...vcsKey(), mode, "directory", scope, context, version] as const,
+          queryKey: ["session-vcs-detail", ...vcsSourceKey(), mode, scope, context, version] as const,
           staleTime: Number.POSITIVE_INFINITY,
           retry: 2,
           queryFn: () =>
@@ -819,7 +1049,12 @@ export default function Page() {
       const boundedDiff = valid(boundedValue)
       if (boundedDiff) return boundedDiff
       if (scoped.status === "rejected") {
-        console.debug("[session-review] failed to load scoped vcs diff", { mode, file, directory, error: scoped.reason })
+        console.debug("[session-review] failed to load scoped vcs diff", {
+          mode,
+          file,
+          directory,
+          error: scoped.reason,
+        })
       }
       if (bounded.status === "rejected") {
         console.debug("[session-review] failed to load bounded vcs diff", { mode, file, root, error: bounded.reason })
@@ -1213,7 +1448,7 @@ export default function Page() {
     setActiveMessage,
     focusInput,
     review: reviewTab,
-    fileBrowser: () => newSessionDesign() && isDesktop() && !!params.id,
+    fileBrowser: () => newSessionDesign() && !!params.id,
   })
   command.register("session-palette", () => [
     {
@@ -1302,8 +1537,18 @@ export default function Page() {
     return language.t("session.review.noChanges")
   })
 
+  const reviewReadNotice = () => (
+    <div role="alert" class="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-13-regular text-text-weak">
+      <span>{language.t("session.review.loadChangesFailed")}</span>
+      <ButtonV2 type="button" variant="outline" size="small" disabled={vcsQuery.isFetching} onClick={retryReviewRead}>
+        {language.t("session.review.retryChanges")}
+      </ButtonV2>
+    </div>
+  )
+
   const reviewEmpty = (input: { loadingClass: string; emptyClass: string }) => {
     if (reviewMode() === "git" || reviewMode() === "branch") {
+      if (reviewReadFailed()) return
       if (!reviewReady()) return <div class={input.loadingClass}>{language.t("session.review.loadingChanges")}</div>
       return empty(reviewEmptyText())
     }
@@ -1321,6 +1566,7 @@ export default function Page() {
   }
 
   const reviewEmptyV2 = () => {
+    if (reviewReadFailed()) return
     if ((reviewMode() === "git" || reviewMode() === "branch") && !reviewReady()) {
       return <div class="px-6 py-4 text-text-weak">{language.t("session.review.loadingChanges")}</div>
     }
@@ -1341,6 +1587,7 @@ export default function Page() {
       <SessionReviewTab
         title={changesTitle()}
         empty={reviewEmpty(input)}
+        notice={reviewReadFailed() ? reviewReadNotice() : undefined}
         diffs={reviewDiffs}
         view={view}
         diffStyle={input.diffStyle}
@@ -1375,6 +1622,9 @@ export default function Page() {
     get empty() {
       return reviewEmptyV2()
     },
+    get notice() {
+      return reviewReadFailed() ? reviewReadNotice() : undefined
+    },
     diffs: reviewDiffs,
     diffsReady: reviewReady,
     get diffVersion() {
@@ -1387,6 +1637,9 @@ export default function Page() {
     onSelectFile: focusReviewDiff,
     get diffStyle() {
       return layout.review.diffStyle()
+    },
+    get diffStylePreference() {
+      return layout.review.diffStylePreference()
     },
     onDiffStyleChange: layout.review.setDiffStyle,
     state: reviewV2State,
@@ -1568,8 +1821,13 @@ export default function Page() {
   )
 
   const autoScroll = createAutoScroll({
-    working: () => true,
+    working: () => {
+      const id = params.id
+      return !!id && sync().data.session_status[id]?.type === "busy"
+    },
     overflowAnchor: "none",
+    settleAfterStop: false,
+    followOnResize: () => !location.hash && !store.messageId && !ui.pendingMessage && !hasScrollGesture(),
   })
   createEffect(
     on(
@@ -1577,7 +1835,16 @@ export default function Page() {
       (id, previous) => {
         if (!id || !previous || id === previous) return
         if (location.hash || store.messageId || ui.pendingMessage) return
-        autoScroll.resume()
+        const owner = sessionOwnership.capture()
+        // The keyed timeline installs its new scroll handlers during this render.
+        // Reset after that handoff, not against the previous session's viewport.
+        queueMicrotask(() =>
+          owner.run(() => {
+            if (location.hash || store.messageId || ui.pendingMessage || hasScrollGesture()) return
+            autoScroll.resume()
+            scrollToEnd()
+          }),
+        )
       },
     ),
   )
@@ -1662,21 +1929,32 @@ export default function Page() {
 
   let captureHistoryAnchor = () => {}
   let restoreHistoryAnchor = (_done: boolean) => {}
-  const historyRequests = new Set<string>()
+  const historyRequests = createHistoryLoadGuard()
   let historyContinuationFrame: number | undefined
-  const loadOlder = async () => {
+  const loadOlder = async (automatic = false) => {
     const owner = sessionOwnership.capture()
     if (historyLoading() || historyRequests.has(owner.key)) return
-    historyRequests.add(owner.key)
     const before = timeline.messages().length
-    try {
-      await timeline.history.loadOlder({
-        before: () => owner.run(captureHistoryAnchor),
-        after: (done) => owner.run(() => restoreHistoryAnchor(done)),
-      })
-    } finally {
-      historyRequests.delete(owner.key)
-    }
+    const loaded = await historyRequests.run({
+      key: owner.key,
+      current: owner.current,
+      automatic,
+      load: () =>
+        timeline.history.loadOlder({
+          before: () => owner.run(captureHistoryAnchor),
+          after: (done) => owner.run(() => restoreHistoryAnchor(done)),
+        }),
+      onError: (error) =>
+        showToast({
+          variant: "error",
+          title: language.t("common.loadMoreFailedRetry"),
+          description: formatServerError(error, language.t),
+          actions: [
+            { label: language.t("session.messages.loadEarlier"), onClick: () => owner.run(() => void loadOlder()) },
+          ],
+        }),
+    })
+    if (!loaded) return
     if (!owner.current() || timeline.messages().length <= before) return
     if (!autoScroll.userScrolled() || !scroller || scroller.scrollTop >= 200 || !historyMore()) return
     if (historyContinuationFrame !== undefined) cancelAnimationFrame(historyContinuationFrame)
@@ -1694,7 +1972,7 @@ export default function Page() {
       scroller.scrollTop >= 200
     )
       return
-    void loadOlder()
+    void loadOlder(true)
   }
 
   onCleanup(() => {
@@ -1715,7 +1993,7 @@ export default function Page() {
       if (el.scrollHeight > el.clientHeight + 1) return
       if (!historyMore()) return
 
-      void loadOlder()
+      void loadOlder(true)
     })
   }
 
@@ -1763,12 +2041,19 @@ export default function Page() {
     })
   }
 
-  const merge = (next: NonNullable<ReturnType<typeof info>>, target = sync()) => target.session.remember(next)
+  const sessionControlInput = (sessionID: string) => ({
+    options: controlOptions,
+    api: serverSDK().operationsApi,
+    server: serverSDK().scope,
+    project: sdk().directory,
+    location: { directory: sdk().directory },
+    sessionID,
+  })
 
-  const roll = (sessionID: string, next: NonNullable<ReturnType<typeof info>>["revert"], target = sync()) => {
-    const session = target.session.get(sessionID)
-    if (!session) return
-    target.session.remember({ ...session, revert: next })
+  const announceSessionControl = (result: Awaited<ReturnType<typeof requestSessionRevert>>) => {
+    if (result.state === "status") {
+      showControlOperationStatusNotice(result.status, (key) => language.t(key), controlApproval.open)
+    }
   }
 
   const busy = (sessionID: string) => sync().data.session_working(sessionID)
@@ -1778,53 +2063,27 @@ export default function Page() {
   )
   const followupQueueQuery = createQuery(() => {
     const sessionID = params.id
+    const sessions = serverSDK().operationsApi.sessions
     return {
       queryKey: followupQueueKey(),
-      queryFn: sessionID ? () => serverSDK().operationsApi.sessions.promptQueueList({ sessionID }) : skipToken,
+      queryFn: sessionID ? () => sessions.promptQueueList({ sessionID }) : skipToken,
       refetchInterval: 1_000,
     }
   })
+  const followupQueueUnavailable = () => followupQueueQuery.isError || followupQueueQuery.fetchStatus === "paused"
   const commandNames = createMemo(() => new Set(sync().data.command.map((item) => item.name)))
 
   const durableDraft = (item: DurableFollowupItem): FollowupDraft => {
     const cached = followup.drafts[item.id]
-    if (cached) return cached
+    if (
+      cached?.sessionDirectory === sdk().directory &&
+      (cached.serverScope === undefined || cached.serverScope === sdk().scope) &&
+      matchesQueuedDraft(cached, item)
+    )
+      return cached
     const route = item.prompt.route
     const previous = lastUserMessage()
-    const promptParts: FollowupDraft["prompt"] = [
-      { type: "text", content: item.prompt.text, start: 0, end: item.prompt.text.length },
-    ]
-    for (const file of item.prompt.files ?? []) {
-      if (file.mime.startsWith("image/") && file.uri.startsWith("data:")) {
-        promptParts.push({
-          type: "image",
-          id: item.id + ":" + promptParts.length,
-          filename: file.name ?? "image",
-          mime: file.mime,
-          dataUrl: file.uri,
-        })
-        continue
-      }
-      promptParts.push({
-        type: "file",
-        path: file.name ?? file.uri,
-        filename: file.name,
-        mime: file.mime,
-        url: file.uri,
-        content: file.source?.text ?? "",
-        start: file.source?.start ?? 0,
-        end: file.source?.end ?? 0,
-      })
-    }
-    for (const agent of item.prompt.agents ?? []) {
-      promptParts.push({
-        type: "agent",
-        name: agent.name,
-        content: agent.source?.text ?? `@${agent.name}`,
-        start: agent.source?.start ?? 0,
-        end: agent.source?.end ?? agent.name.length + 1,
-      })
-    }
+    const promptParts = queuedPromptParts(item)
     return {
       sessionID: item.sessionID,
       sessionDirectory: sdk().directory,
@@ -1838,58 +2097,135 @@ export default function Page() {
     }
   }
 
-  const queuedFollowups = createMemo(() => {
-    const items = followupQueueQuery.data
-    if (!items) return emptyFollowups
-    return items.map((item) => ({ id: item.id, ...durableDraft(item) }))
-  })
-
   const editingFollowup = createMemo(() => {
     const id = params.id
     if (!id) return
     return followup.edit[id]
   })
 
+  type FollowupAction = {
+    action: "send" | "guide" | "delete"
+    sessionID: string
+    messageID: string
+    expectedAdmittedSeq: number
+    expectedEditRevision?: string
+    source: ServerSDK
+    owner: ReturnType<typeof sessionOwnership.capture>
+    queryKey: ReturnType<typeof followupQueueKey>
+    editGeneration?: string
+  }
+
+  const currentFollowupAction = (input: FollowupAction) => isCurrentFollowupAction(input, serverSDK())
+  type ConfirmableFollowup = FollowupAction & { action: "guide" | "delete" }
+  const [queueConfirmation, setQueueConfirmation] = createSignal<{ input: ConfirmableFollowup; checking: boolean }>()
+  const pendingQueueAction = () => {
+    const pending = queueConfirmation()
+    return pending && pending.input.sessionID === params.id && currentFollowupAction(pending.input) ? pending : undefined
+  }
+  const guideText = (english: string, chinese: string, traditionalChinese: string) =>
+    language.locale() === "zh" ? chinese : language.locale() === "zht" ? traditionalChinese : english
+
+  const settleQueuedAction = (input: FollowupAction) => {
+    const { sessionID, messageID, expectedAdmittedSeq } = input
+    if (input.action === "delete") setFollowup("drafts", messageID, undefined)
+    const editing = followup.editTarget[sessionID]
+    if (editing?.id === messageID && editing.admittedSeq === expectedAdmittedSeq && editing.generation === input.editGeneration) {
+      setFollowup("editTarget", sessionID, undefined)
+      setFollowup("edit", sessionID, undefined)
+    }
+  }
+
+  const readFollowupReceipt = (input: ConfirmableFollowup) => {
+    const { sessionID, messageID, expectedAdmittedSeq, expectedEditRevision } = input
+    return readQueuedActionReceipt(input.source.operationsApi.sessions, {
+      sessionID, messageID, expectedAdmittedSeq, expectedEditRevision,
+    }, input.action)
+  }
+
+  const acknowledgeFollowup = (input: ConfirmableFollowup) => {
+    settleQueuedAction(input)
+    const title = input.action === "guide"
+      ? guideText("Guide confirmed.", "引导已确认。", "引導已確認。")
+      : queuedRemovalText(language.locale()).confirmed
+    showToast({ variant: "success", title })
+  }
+
+  const retryFollowupReceipt = async () => {
+    const pending = pendingQueueAction()
+    if (!pending || pending.checking) return
+    const { input } = pending
+    setQueueConfirmation({ input, checking: true })
+    const confirmed = await readFollowupReceipt(input)
+    if (pendingQueueAction()?.input !== input) return
+    setQueueConfirmation(confirmed ? undefined : { input, checking: false })
+    if (!confirmed) return
+    acknowledgeFollowup(input)
+    await queryClient.invalidateQueries({ queryKey: input.queryKey, exact: true }).catch((err) => {
+      if (currentFollowupAction(input)) fail(err)
+    })
+  }
+
   const followupMutation = useMutation(() => ({
-    mutationFn: async (input: { sessionID: string; id: string; manual?: boolean }) => {
-      const owner = sessionOwnership.capture()
-      const item = followupQueueQuery.data?.find((entry) => entry.id === input.id)
-      if (!item) return
+    mutationFn: async (input: FollowupAction) => {
+      if (!currentFollowupAction(input)) return
+      const { action, sessionID, messageID, expectedAdmittedSeq, expectedEditRevision } = input
+      const sessions = input.source.operationsApi.sessions
+      const target = { sessionID, messageID, expectedAdmittedSeq, expectedEditRevision }
+      setFollowup("failed", sessionID, undefined)
+      try {
+        if (action !== "send") {
+          setQueueConfirmation(undefined)
+          try {
+            if (action === "guide") await sessions.promptQueueSteer(target)
+            else await sessions.promptQueueRemove(target)
+          } catch (error) {
+            if (!currentFollowupAction(input) || expectedEditRevision === undefined || !isTransientBootstrapReadError(error)) throw error
+            const captured = { ...input, action }
+            const confirmed = await readFollowupReceipt(captured)
+            if (!currentFollowupAction(input)) return
+            if (confirmed) acknowledgeFollowup(captured)
+            else setQueueConfirmation({ input: captured, checking: false })
+            return
+          }
+        } else await sessions.wait({ sessionID })
 
-      if (input.manual) setFollowup("paused", input.sessionID, undefined)
-      setFollowup("failed", input.sessionID, undefined)
-
-      await serverSDK()
-        .operationsApi.sessions.wait({ sessionID: input.sessionID })
-        .catch((err) => {
-          setFollowup("failed", input.sessionID, input.id)
-          fail(err)
-          throw err
+        if (!currentFollowupAction(input)) return
+        if (action === "send") {
+          setFollowup("paused", sessionID, undefined)
+          resumeScroll()
+          return
+        }
+        settleQueuedAction(input)
+      } finally {
+        // Keep the read error on its queue query. The dock disables edits
+        // and actions against a cached queue until a fresh read succeeds.
+        await queryClient.invalidateQueries({ queryKey: input.queryKey, exact: true }).catch((err) => {
+          if (currentFollowupAction(input)) fail(err)
         })
-
-      await queryClient.invalidateQueries({ queryKey: followupQueueKey() })
-      if (input.manual) owner.run(resumeScroll)
+      }
+    },
+    onError: (err, input) => {
+      if (!currentFollowupAction(input)) return
+      setFollowup("failed", input.sessionID, input.messageID)
+      fail(input.action !== "send" && isConflictError(err) ? new Error(queuedActionReview(language.locale())) : err)
     },
   }))
 
-  const followupBusy = (sessionID: string) =>
-    followupMutation.isPending && followupMutation.variables?.sessionID === sessionID
-
   const sendingFollowup = createMemo(() => {
-    const id = params.id
-    if (!id) return
-    if (!followupBusy(id)) return
-    return followupMutation.variables?.id
+    const input = followupMutation.variables
+    if (!followupMutation.isPending || !input || !currentFollowupAction(input)) return
+    return input.messageID
   })
 
   const queueEnabled = createMemo(() => {
     const id = params.id
     if (!id) return false
-    return settings.general.followup() === "queue" && busy(id) && !composer.blocked() && !isChildSession()
+    if (composer.blocked() || isChildSession()) return false
+    return !!followup.editTarget[id] || busy(id)
   })
 
-  const followupText = (item: FollowupDraft) => {
-    const text = item.prompt
+  const followupText = (item: DurableFollowupItem) => {
+    const text = queuedPromptParts(item)
       .map((part) => {
         if (part.type === "image") return `[image:${part.filename}]`
         if (part.type === "file") return `[file:${part.path}]`
@@ -1905,34 +2241,147 @@ export default function Page() {
     return `[${language.t("common.attachment")}]`
   }
 
-  const queueFollowup = (draft: FollowupDraft) => {
-    const target = followup.editTarget[draft.sessionID]
-    const id = target?.id ?? Identifier.ascending("message")
-    setFollowup("drafts", id, draft)
-    setFollowup("failed", draft.sessionID, undefined)
-    setFollowup("paused", draft.sessionID, undefined)
-    setFollowup("editTarget", draft.sessionID, undefined)
-    const request = durableFollowupPrompt(draft, id, commandNames())
-    const operation = target
-      ? serverSDK().operationsApi.sessions.promptQueueUpdate({
-          sessionID: draft.sessionID,
-          messageID: id,
-          expectedAdmittedSeq: target.admittedSeq,
-          prompt: request,
-        })
-      : serverSDK().operationsApi.sessions.prompt({
-          sessionID: draft.sessionID,
-          id,
-          prompt: request,
-          delivery: "queue",
-        })
-    void operation
-      .then(() => queryClient.invalidateQueries({ queryKey: followupQueueKey() }))
-      .catch((error) => {
-        setFollowup("drafts", id, undefined)
-        setFollowup("failed", draft.sessionID, id)
-        fail(error)
+  const captureQueueFollowup = (): QueuedPromptWriter | undefined => {
+    const owner = sessionOwnership.capture()
+    const source = serverSDK()
+    const queryKey = followupQueueKey()
+    const sessionID = params.id
+    if (!sessionID) return
+    const editing = followup.editTarget[sessionID]
+    const target = editing ? structuredClone(unwrap(editing)) : undefined
+    const queuedModel = target?.prompt?.route?.model
+    const preset =
+      queuedModel?.variant &&
+      !target?.useDefaultVariant &&
+      local.session.queueVariant({
+        providerID: queuedModel.providerID,
+        modelID: queuedModel.id,
+        variant: queuedModel.variant,
       })
+    const id = target?.id ?? Identifier.ascending("message")
+    const admittedSeq = target?.admittedSeq
+    const names = new Set(commandNames())
+    const current = () => {
+      if (!owner.current() || serverSDK() !== source) return false
+      const editing = followup.editTarget[sessionID]
+      if (!target) return !editing
+      return editing?.id === id && editing.admittedSeq === admittedSeq &&
+        editing.generation === target.generation && editing.editRevision === target.editRevision
+    }
+    const sessions = source.operationsApi.sessions
+    const readLatest = async () => {
+      const items = await sessions.promptQueueList({ sessionID }).catch(() => undefined)
+      if (!current() || !items) return
+      queryClient.setQueryData(queryKey, items)
+      return { saved: items.find((item) => item.id === id && item.admittedSeq === admittedSeq) }
+    }
+    const useReviewedRevision = (saved: DurableFollowupItem) => {
+      const editing = followup.editTarget[sessionID]
+      if (!editing) return
+      setFollowup("editTarget", sessionID, reconcile({
+        ...editing,
+        prompt: saved.prompt,
+        editRevision: saved.editRevision,
+        useDefaultVariant: false,
+      }))
+    }
+    const reviewQueueEdit = async (requireFresh = false) => {
+      if (!target) return
+      const saved = (await readLatest())?.saved
+      if (!saved && requireFresh) return new Error("The queued message could not be read. Try again.")
+      if (!saved?.editRevision || saved.editRevision === target.editRevision) return
+      useReviewedRevision(saved)
+      return new Error(queuedEditReview(language.locale(), saved.prompt.text))
+    }
+    return async (draft, acceptDraft) => {
+      if (draft.sessionID !== sessionID) throw new Error("Queued message source changed")
+      if (!current() || pendingQueueEdit()) return "deferred"
+      const sameModel = draft.model.providerID === queuedModel?.providerID && draft.model.modelID === queuedModel.id
+      const editedDraft =
+        sameModel && preset && preset.status !== "unchanged" && draft.variant === undefined
+          ? { ...draft, variant: preset.variant }
+          : draft
+      const settle = () => {
+        setFollowup("drafts", id, editedDraft)
+        setFollowup("failed", sessionID, undefined)
+        setFollowup("paused", sessionID, undefined)
+        if (target) setFollowup("editTarget", sessionID, undefined)
+        void queryClient.invalidateQueries({ queryKey, exact: true }).catch((error) => owner.run(() => fail(error)))
+      }
+      const editRequestID = target ? EditRequestID.create() : undefined
+      try {
+        if (target && !target.editRevision) {
+          const review = await reviewQueueEdit(true)
+          if (review) throw review
+        }
+        if (!current()) return "deferred"
+        const request = durableFollowupPrompt(editedDraft, id, names, target?.prompt)
+        if (target) {
+          await sessions.promptQueueUpdate({
+            sessionID,
+            messageID: id,
+            expectedAdmittedSeq: target.admittedSeq,
+            expectedEditRevision: target.editRevision,
+            editRequestID,
+            ...(target.useDefaultVariant && sameModel && queuedModel.variant && draft.variant === undefined
+              ? { expectedModel: queuedModel }
+              : {}),
+            prompt: request,
+          })
+        } else {
+          await sessions.prompt({ sessionID, id, prompt: request, delivery: "queue" })
+        }
+      } catch (error) {
+        if (!current()) return "deferred"
+        if (target && editRequestID && isTransientBootstrapReadError(error)) {
+          const check = async () => {
+            const pending = pendingQueueEdit()
+            if (!pending || pending.check !== check || pending.checking) return
+            setQueueEditRecovery({ ...pending, checking: true })
+            try {
+              const committed = await readQueuedEditReceipt(sessions, {
+                sessionID,
+                messageID: id,
+                expectedAdmittedSeq: target.admittedSeq,
+                editRequestID,
+              })
+              if (!current() || committed === undefined) return
+              const copy = queuedEditReceiptText(language.locale())
+              if (committed) {
+                setQueueEditRecovery(undefined)
+                settle()
+                acceptDraft()
+                showToast({ variant: "success", title: copy.confirmed })
+                return
+              }
+              const latest = await readLatest()
+              if (!current() || !latest) return
+              setQueueEditRecovery(undefined)
+              if (latest.saved) {
+                if (latest.saved.editRevision !== target.editRevision) useReviewedRevision(latest.saved)
+                showToast({ title: copy.review, description: followupText(latest.saved) })
+              } else {
+                setFollowup("editTarget", sessionID, undefined)
+                showToast({ title: copy.unavailableInComposer })
+              }
+            } finally {
+              if (pendingQueueEdit()?.check === check) setQueueEditRecovery(pending)
+            }
+          }
+          setQueueEditRecovery({ current, check, checking: false })
+          await check()
+          return "deferred"
+        }
+        setFollowup("failed", sessionID, id)
+        if (isConflictError(error)) {
+          const review = await reviewQueueEdit()
+          if (review) throw review
+        }
+        throw error
+      }
+      if (!current()) return "deferred"
+      settle()
+    }
   }
 
   const migratingFollowups = new Set<string>()
@@ -1964,33 +2413,107 @@ export default function Page() {
     }
   })
 
-  const followupDock = createMemo(() => queuedFollowups().map((item) => ({ id: item.id, text: followupText(item) })))
+  const followupDock = createMemo(() =>
+    (followupQueueQuery.data ?? []).map((item) => ({
+      id: item.id,
+      admittedSeq: item.admittedSeq,
+      editRevision: item.editRevision,
+      text: followupText(item),
+    })),
+  )
 
-  const sendFollowup = (sessionID: string, id: string, opts?: { manual?: boolean }) => {
-    if (sync().session.get(sessionID)?.parentID) return Promise.resolve()
-    const item = followupQueueQuery.data?.find((entry) => entry.id === id)
-    if (!item) return Promise.resolve()
-    if (followupBusy(sessionID)) return Promise.resolve()
+  const actOnFollowup = (
+    action: FollowupAction["action"], id: string, expectedAdmittedSeq?: number, expectedEditRevision?: string,
+  ) => {
+    const sessionID = params.id
+    if (!sessionID || isChildSession() || pendingQueueEdit() || followupQueueUnavailable() || sendingFollowup() || promptQueueSubmitting(prompt.capture())) return
+    if (action !== "delete" && (composer.blocked() || busy(sessionID) !== (action === "guide"))) return
+    const item = followupQueueQuery.data?.find((entry) => entry.sessionID === sessionID && entry.id === id)
+    if (!item || (expectedAdmittedSeq !== undefined && item.admittedSeq !== expectedAdmittedSeq)) return
 
-    return followupMutation.mutateAsync({ sessionID, id, manual: opts?.manual })
+    followupMutation.mutate({
+      action,
+      sessionID,
+      messageID: item.id,
+      expectedAdmittedSeq: item.admittedSeq,
+      expectedEditRevision,
+      source: serverSDK(),
+      owner: sessionOwnership.capture(),
+      queryKey: followupQueueKey(),
+      editGeneration: followup.editTarget[sessionID]?.generation,
+    })
   }
 
   const editFollowup = (id: string) => {
     const sessionID = params.id
     if (!sessionID) return
-    if (followupBusy(sessionID)) return
+    if (pendingQueueEdit() || followupQueueUnavailable() || sendingFollowup() || promptQueueSubmitting(prompt.capture())) return
 
     const stored = followupQueueQuery.data?.find((entry) => entry.id === id)
     if (!stored) return
     const item = { id, ...durableDraft(stored) }
+    const queuedModel = stored.prompt.route?.model
+    local.session.restoreQueueVariant(
+      queuedModel && { providerID: queuedModel.providerID, modelID: queuedModel.id, variant: queuedModel.variant },
+    )
+    const generation = crypto.randomUUID()
 
     setFollowup("failed", sessionID, (value) => (value === id ? undefined : value))
-    setFollowup("editTarget", sessionID, { id, admittedSeq: stored.admittedSeq })
+    setFollowup("editTarget", sessionID, {
+      id,
+      admittedSeq: stored.admittedSeq,
+      editRevision: stored.editRevision,
+      generation,
+      useDefaultVariant: false,
+      prompt: stored.prompt,
+    })
     setFollowup("edit", sessionID, {
       id: item.id,
       prompt: item.prompt,
       context: item.context,
     })
+  }
+
+  const unavailableQueuePreset = () => {
+    const sessionID = params.id
+    const target = sessionID ? followup.editTarget[sessionID] : undefined
+    const queued = target?.prompt?.route?.model
+    if (!sessionID || !target?.generation || target.useDefaultVariant || !queued?.variant) return
+    const preset = local.session.queueVariant({
+      providerID: queued.providerID,
+      modelID: queued.id,
+      variant: queued.variant,
+    })
+    if (preset.status !== "retain") return
+    const latest = followupQueueQuery.data?.find((entry) => entry.id === target.id)
+    const latestModel = latest?.prompt.route?.model
+    if (
+      latest?.admittedSeq !== target.admittedSeq ||
+      latestModel?.providerID !== queued.providerID ||
+      latestModel.id !== queued.id ||
+      latestModel.variant !== queued.variant
+    )
+      return
+    const model = local.model.current()
+    return {
+      sessionID,
+      generation: target.generation,
+      available: model?.provider.id === queued.providerID && model.id === queued.id,
+    }
+  }
+
+  const useDefaultQueuePreset = (notice: NonNullable<ReturnType<typeof unavailableQueuePreset>>) => {
+    const current = unavailableQueuePreset()
+    if (
+      !current?.available ||
+      pendingQueueEdit() ||
+      current.sessionID !== notice.sessionID ||
+      current.generation !== notice.generation ||
+      promptQueueSubmitting(prompt.capture())
+    )
+      return
+    setFollowup("editTarget", current.sessionID, "useDefaultVariant", true)
+    inputRef?.focus()
   }
 
   const clearFollowupEdit = () => {
@@ -2004,16 +2527,31 @@ export default function Page() {
     if (!sessionID) return
     const target = followup.editTarget[sessionID]
     if (!target) return
-    setFollowup("editTarget", sessionID, undefined)
-    setFollowup("drafts", target.id, undefined)
-    void serverSDK()
-      .operationsApi.sessions.promptQueueRemove({
+    const { id: messageID, admittedSeq: expectedAdmittedSeq, editRevision, generation } = target
+    const source = serverSDK()
+    const owner = sessionOwnership.capture()
+    const queryKey = followupQueueKey()
+    return {
+      sessionID,
+      expectedEditRevision: editRevision,
+      current: () => {
+        if (!owner.current() || serverSDK() !== source) return false
+        const editing = followup.editTarget[sessionID]
+        return editing?.id === messageID && editing.admittedSeq === expectedAdmittedSeq &&
+          editing.editRevision === editRevision && editing.generation === generation
+      },
+      remove: (expectedEditRevision: string) => source.operationsApi.sessions.promptQueueRemove({
         sessionID,
-        messageID: target.id,
-        expectedAdmittedSeq: target.admittedSeq,
-      })
-      .then(() => queryClient.invalidateQueries({ queryKey: followupQueueKey() }))
-      .catch(() => undefined)
+        messageID,
+        expectedAdmittedSeq,
+        expectedEditRevision,
+      }),
+      clear: () => {
+        setFollowup("editTarget", sessionID, undefined)
+        setFollowup("drafts", messageID, undefined)
+      },
+      refresh: () => void queryClient.invalidateQueries({ queryKey, exact: true }),
+    }
   }
 
   const halt = (sessionID: string) =>
@@ -2025,22 +2563,11 @@ export default function Page() {
 
   const revertMutation = useMutation(() => ({
     mutationFn: async (input: { sessionID: string; messageID: string }) => {
-      const session = sdk().api.session
-      const target = sync()
-      const last = target.session.get(input.sessionID)?.revert
-      const value = draft(input.messageID)
-      await runPromptRollbackMutation({
-        capturePrompt: prompt.capture,
-        optimistic: (prompt) => {
-          roll(input.sessionID, { messageID: input.messageID }, target)
-          prompt.set(value)
-        },
-        request: () => halt(input.sessionID).then(() => session.revert.stage(input)),
-        complete: () => undefined,
-        rollback: () => roll(input.sessionID, last, target),
-        fail,
-      })
+      await halt(input.sessionID)
+      const result = await requestSessionRevert({ ...sessionControlInput(input.sessionID), messageID: input.messageID })
+      announceSessionControl(result)
     },
+    onError: fail,
   }))
 
   const restoreMutation = useMutation(() => ({
@@ -2048,30 +2575,14 @@ export default function Page() {
       const sessionID = params.id
       if (!sessionID) return
 
-      const session = sdk().api.session
-      const target = sync()
       const next = userMessages().find((item) => item.id > id)
-      const last = target.session.get(sessionID)?.revert
-
-      await runPromptRollbackMutation({
-        capturePrompt: prompt.capture,
-        optimistic: (promptSession) => {
-          roll(sessionID, next ? { messageID: next.id } : undefined, target)
-          if (next) {
-            promptSession.set(draft(next.id))
-            return
-          }
-          promptSession.reset()
-        },
-        request: () =>
-          !next
-            ? halt(sessionID).then(() => session.revert.clear({ sessionID }))
-            : halt(sessionID).then(() => session.revert.stage({ sessionID, messageID: next.id }).then(() => undefined)),
-        complete: () => undefined,
-        rollback: () => roll(sessionID, last, target),
-        fail,
-      })
+      await halt(sessionID)
+      const result = next
+        ? await requestSessionRevert({ ...sessionControlInput(sessionID), messageID: next.id })
+        : await requestSessionUnrevert(sessionControlInput(sessionID))
+      announceSessionControl(result)
     },
+    onError: fail,
   }))
 
   const reverting = createMemo(() => revertMutation.isPending || restoreMutation.isPending)
@@ -2179,6 +2690,10 @@ export default function Page() {
 
   onMount(() => {
     makeEventListener(document, "keydown", handleKeyDown)
+    const syncViewport = () => setUi("viewportHeight", window.visualViewport?.height ?? window.innerHeight)
+    syncViewport()
+    makeEventListener(window, "resize", syncViewport)
+    if (window.visualViewport) makeEventListener(window.visualViewport, "resize", syncViewport)
   })
 
   onCleanup(() => {
@@ -2242,13 +2757,7 @@ export default function Page() {
       {/* Reading the pending accessor here suspended the entire route during
           background session refreshes. `latest` keeps the rendered
           conversation mounted while a refresh completes. */}
-      {sessionSync.latest ?? ""}
-      <Show when={!!params.id && newSessionDesign()}>
-        <div
-          id="arforge-session-header"
-          class="relative z-10 flex h-11 shrink-0 items-center border-b border-v2-border-border-muted"
-        />
-      </Show>
+      {initialHistoryError() ? "" : sessionSync.latest ?? ""}
       <div
         data-arforge-session-content
         class="flex-1 min-h-0 w-full max-h-full overflow-hidden flex flex-col md:grid md:grid-rows-[minmax(0,1fr)_auto]"
@@ -2273,10 +2782,22 @@ export default function Page() {
               </div>
             </Match>
             <Match when={params.id}>
-              <Show when={messagesReady() ? params.id : undefined} keyed fallback={<RouteLoadingFallback />}>
+              <Show
+                when={messagesReady() ? params.id : undefined}
+                keyed
+                fallback={
+                  <Show when={initialHistoryError()} fallback={<RouteLoadingFallback />}>
+                    {(error) => <SessionReadRetry error={error()} retry={timeline.retry} />}
+                  </Show>
+                }
+              >
                 {(_id) => (
                   <MessageTimeline
                     actions={actions}
+                    captureSessionOwnership={sessionOwnership.capture}
+                    replyRegeneration={replyRegeneration}
+                    setReplyRegeneration={setReplyRegeneration}
+                    onCloseTab={closeTab}
                     scroll={ui.scroll}
                     onResumeScroll={resumeScroll}
                     setScrollRef={setScrollRef}
@@ -2299,6 +2820,14 @@ export default function Page() {
                       if (root) scheduleScrollState(root)
                     }}
                     userMessages={visibleUserMessages()}
+                    historyMore={historyMore()}
+                    historyLoading={historyLoading()}
+                    onLoadHistory={loadOlder}
+                    onSelectHistoryMessage={(message) => {
+                      autoScroll.pause()
+                      markUserScroll()
+                      scrollToMessage(message, "auto")
+                    }}
                     setHistoryAnchor={(handlers) => {
                       captureHistoryAnchor = handlers.capture
                       restoreHistoryAnchor = handlers.restore
@@ -2323,120 +2852,184 @@ export default function Page() {
         <Show when={(params.id || !newSessionDesign()) && !mobileChanges()}>
           {(_) => {
             const controller = createSessionComposerRegionController({
-            state: composer,
-            sessionKey,
-            sessionID: () => params.id,
-            prompt,
-            ready: () => !store.deferRender && messagesReady(),
-            centered,
-            todo: {
-              collapsed: () => view().todoCollapsed.get(),
-              onToggle: () => view().todoCollapsed.set(!view().todoCollapsed.get()),
-            },
-            followup: () =>
-              params.id && !isChildSession()
-                ? {
-                    items: followupDock(),
-                    sending: sendingFollowup(),
-                    onSend: (id) => void sendFollowup(params.id!, id, { manual: true }),
-                    onEdit: editFollowup,
-                  }
-                : undefined,
-            revert: () =>
-              rolled().length > 0
-                ? {
-                    items: rolled(),
-                    restoring: restoring(),
-                    disabled: reverting(),
-                    onRestore: restore,
-                  }
-                : undefined,
-            onResponseSubmit: resumeScroll,
-            openParent: () => {
-              const id = info()?.parentID
-              if (!id) return
-              navigate(
-                params.serverKey
-                  ? sessionHref(requireServerKey(params.serverKey), id)
-                  : legacySessionHref(sdk().directory, id),
-              )
-            },
-            setPromptRef: (el) => {
-              inputRef = el
-            },
-            setDockRef: (el) => {
-              promptDock = el
-            },
-          })
+              state: composer,
+              sessionKey,
+              sessionID: () => params.id,
+              prompt,
+              ready: () => !store.deferRender && messagesReady(),
+              centered,
+              todo: {
+                collapsed: () => view().todoCollapsed.get(),
+                onToggle: () => view().todoCollapsed.set(!view().todoCollapsed.get()),
+              },
+              followup: () => {
+                const sessionID = params.id
+                if (!sessionID || isChildSession()) return
+                const working = busy(sessionID)
+                const available = !composer.blocked()
+                const pending = pendingQueueAction()
+                const removal = queuedRemovalText(language.locale())
+                return {
+                  items: followupDock(),
+                  sending: sendingFollowup(),
+                  disabled: !!pendingQueueEdit() || promptQueueSubmitting(prompt.capture()) || followupQueueUnavailable(),
+                  recovery: pending ? {
+                    message: pending.input.action === "delete" ? removal.pending
+                      : guideText("The Guide result could not be confirmed.", "暂时无法确认引导结果。", "暫時無法確認引導結果。"),
+                    label: pending.input.action === "delete" ? removal.retry
+                      : guideText("Check Guide result", "核对引导结果", "核對引導結果"),
+                    loading: pending.checking,
+                    retry: () => void retryFollowupReceipt(),
+                  } : followupQueueUnavailable() ? {
+                    message: language.locale() === "zh"
+                      ? "未能刷新排队消息。请重试读取后再操作。"
+                      : language.locale() === "zht"
+                        ? "未能重新整理佇列訊息。請重試讀取後再操作。"
+                        : "Could not refresh queued messages. Refresh before trying again.",
+                    loading: followupQueueQuery.isFetching && followupQueueQuery.fetchStatus !== "paused",
+                    retry: () => void followupQueueQuery.refetch(),
+                  } : undefined,
+                  onSend: available && !working ? (id) => actOnFollowup("send", id) : undefined,
+                  onGuide: available && working ? (id, sequence, revision) => actOnFollowup("guide", id, sequence, revision) : undefined,
+                  onEdit: editFollowup,
+                  onDelete: (id, sequence, revision) => actOnFollowup("delete", id, sequence, revision),
+                }
+              },
+              revert: () =>
+                rolled().length > 0
+                  ? {
+                      items: rolled(),
+                      restoring: restoring(),
+                      disabled: reverting(),
+                      onRestore: restore,
+                    }
+                  : undefined,
+              onResponseSubmit: resumeScroll,
+              openParent: () => {
+                const id = info()?.parentID
+                if (!id) return
+                navigate(
+                  params.serverKey
+                    ? sessionHref(requireServerKey(params.serverKey), id)
+                    : legacySessionHref(sdk().directory, id),
+                )
+              },
+              setPromptRef: (el) => {
+                inputRef = el
+              },
+              setDockRef: (el) => {
+                promptDock = el
+              },
+            })
             return (
               <SessionComposerRegion
                 controller={controller}
                 goalDock={<SessionGoalDock controller={sessionGoal} />}
                 promptInput={
-                <Show
-                  when={newSessionDesign()}
-                  fallback={
-                    <PromptInput
-                      controls={inputController()}
-                      goal={sessionGoal.goal}
-                      ref={(el) => {
-                        inputRef = el
+                  <>
+                    <Show when={pendingQueueEdit()}>
+                      {(pending) => (
+                        <div
+                          class="mb-2 flex flex-col items-start gap-2 rounded-md border border-border-weak-base bg-background-base px-3 py-2 text-13-regular text-text-weak"
+                          data-slot="queued-edit-recovery"
+                        >
+                          <span role="status">{queuedEditReceiptText(language.locale()).pending}</span>
+                          <Button type="button" size="small" variant="secondary" disabled={pending().checking}
+                            onClick={() => void pending().check()}>
+                            {queuedEditReceiptText(language.locale()).retry}
+                          </Button>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={unavailableQueuePreset()} keyed>
+                      {(notice) => (
+                        <div
+                          class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-weak-base bg-background-base px-3 py-2 text-13-regular text-text-weak"
+                          data-slot="queue-preset-notice"
+                        >
+                          <span role="status">
+                            {language.locale().startsWith("zh")
+                              ? "原思考档位暂不可用。编辑后保存会保留原档位。"
+                              : "The original reasoning preset is unavailable. Saving the edit retains it."}
+                          </span>
+                          <Show when={notice.available}>
+                            <Button
+                              size="small"
+                              variant="secondary"
+                              disabled={promptQueueSubmitting(prompt.capture())}
+                              onClick={() => useDefaultQueuePreset(notice)}
+                            >
+                              {language.locale().startsWith("zh") ? "仅此编辑使用默认档" : "Use default for this edit"}
+                            </Button>
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                    <Show
+                      when={newSessionDesign()}
+                      fallback={
+                        <PromptInput
+                          controls={inputController()}
+                          goal={sessionGoal.goal}
+                          ref={(el) => {
+                            inputRef = el
+                          }}
+                          newSessionWorktree={newSessionWorktree()}
+                          onNewSessionWorktreeReset={() => setStore("newSessionWorktree", "main")}
+                          onSubmit={() => {
+                            comments.clear()
+                            resumeScroll()
+                          }}
+                          captureQueueDiscard={discardEditedQueueOnDirectSubmit}
+                          edit={editingFollowup()}
+                          onEditLoaded={clearFollowupEdit}
+                          shouldQueue={queueEnabled}
+                          captureQueue={captureQueueFollowup}
+                          onAbort={() => {
+                            const id = params.id
+                            if (!id) return
+                            setFollowup("paused", id, true)
+                          }}
+                        />
+                      }
+                    >
+                      {(_) => {
+                        const controller = usePromptInputV2Controller({
+                          get controls() {
+                            return inputController()
+                          },
+                          ref: (el) => {
+                            inputRef = el
+                          },
+                          get newSessionWorktree() {
+                            return newSessionWorktree()
+                          },
+                          onNewSessionWorktreeReset: () => setStore("newSessionWorktree", "main"),
+                          onSubmit: () => {
+                            comments.clear()
+                            resumeScroll()
+                          },
+                          captureQueueDiscard: discardEditedQueueOnDirectSubmit,
+                          shouldQueue: queueEnabled,
+                          captureQueue: captureQueueFollowup,
+                          onAbort: () => {
+                            const id = params.id
+                            if (!id) return
+                            setFollowup("paused", id, true)
+                          },
+                          goal: sessionGoal.goal,
+                        })
+                        return (
+                          <PromptInputV2Composer
+                            controller={controller}
+                            borderUnderlay
+                            edit={editingFollowup()}
+                            onEditLoaded={clearFollowupEdit}
+                          />
+                        )
                       }}
-                      newSessionWorktree={newSessionWorktree()}
-                      onNewSessionWorktreeReset={() => setStore("newSessionWorktree", "main")}
-                      onSubmit={() => {
-                        discardEditedQueueOnDirectSubmit()
-                        comments.clear()
-                        resumeScroll()
-                      }}
-                      edit={editingFollowup()}
-                      onEditLoaded={clearFollowupEdit}
-                      shouldQueue={queueEnabled}
-                      onQueue={queueFollowup}
-                      onAbort={() => {
-                        const id = params.id
-                        if (!id) return
-                        setFollowup("paused", id, true)
-                      }}
-                    />
-                  }
-                >
-                  {(_) => {
-                    const controller = usePromptInputV2Controller({
-                      get controls() {
-                        return inputController()
-                      },
-                      ref: (el) => {
-                        inputRef = el
-                      },
-                      get newSessionWorktree() {
-                        return newSessionWorktree()
-                      },
-                      onNewSessionWorktreeReset: () => setStore("newSessionWorktree", "main"),
-                      onSubmit: () => {
-                        discardEditedQueueOnDirectSubmit()
-                        comments.clear()
-                        resumeScroll()
-                      },
-                      shouldQueue: queueEnabled,
-                      onQueue: queueFollowup,
-                      onAbort: () => {
-                        const id = params.id
-                        if (!id) return
-                        setFollowup("paused", id, true)
-                      },
-                      goal: sessionGoal.goal,
-                    })
-                    return (
-                      <PromptInputV2Composer
-                        controller={controller}
-                        borderUnderlay
-                        edit={editingFollowup()}
-                        onEditLoaded={clearFollowupEdit}
-                      />
-                    )
-                  }}
-                </Show>
+                    </Show>
+                  </>
                 }
               />
             )
@@ -2452,13 +3045,15 @@ export default function Page() {
       <SessionHeader
         executionRunning={executionRunning()}
         executionStepCount={executionTrace().steps.length}
-        onOpenExecution={() => setExecutionDock("opened", !executionDock.opened)}
+        onOpenExecution={() => setExecutionOpened(!executionDock.opened)}
       />
       <div
         ref={panelRow}
-        class="flex-1 min-h-0 flex flex-col md:flex-row"
+        class="relative flex-1 min-h-0 flex flex-col md:flex-row"
         classList={{
-          "gap-3": settings.general.newLayoutDesigns(),
+          // Match the 12 CSS px deducted by sessionPanelAvailable, including
+          // when the interface's root font makes rem-based spacing smaller.
+          "gap-[12px]": settings.general.newLayoutDesigns() && !(isDesktop() && executionDock.opened),
         }}
       >
         <Show when={!isDesktop() && !!params.id && !settings.general.newLayoutDesigns()}>{mobileTabs()}</Show>
@@ -2466,9 +3061,11 @@ export default function Page() {
         <div
           classList={{
             "@container relative shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none transition-[width]": true,
-            "duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
+            "duration-[140ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] motion-reduce:transition-none":
               !size.active() && !ui.reviewSnap && !desktopInlineTerminalOnlyOpen(),
           }}
+          inert={(fullWorkbench() && desktopSidePanelOpen()) || narrowWorkbenchOpen() ? true : undefined}
+          aria-hidden={(fullWorkbench() && desktopSidePanelOpen()) || narrowWorkbenchOpen() ? true : undefined}
           style={{
             width: sessionPanelWidth(),
           }}
@@ -2490,6 +3087,7 @@ export default function Page() {
           <Show when={desktopSessionResizeOpen()}>
             <div onPointerDown={() => size.start()}>
               <ResizeHandle
+                ref={(element) => (workbenchDivider = element)}
                 classList={{
                   "-right-1": settings.general.newLayoutDesigns(),
                 }}
@@ -2508,6 +3106,7 @@ export default function Page() {
 
         <Show when={!newSessionDesign() && desktopSidePanelOpen()}>
           <SessionSidePanel
+            divider={() => workbenchDivider}
             canReview={canReview}
             diffs={reviewDiffs}
             diffsReady={reviewReady}
@@ -2523,11 +3122,21 @@ export default function Page() {
           />
         </Show>
         <Show when={newSessionDesign()}>
-          <Show when={isDesktop() ? desktopV2PanelLayout().visible : terminalOpen()}>
-            <div class="min-w-0 h-full flex flex-1 flex-col">
-              <Show when={isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())}>
+          <Show when={(isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())) || narrowWorkbenchOpen()}>
+            <div
+              data-component="session-workbench-host"
+              class="min-w-0 h-full flex flex-1 flex-col"
+              classList={{
+                "absolute inset-0 z-20": fullWorkbench(),
+              }}
+              style={{
+                width: fullWorkbench() ? "100%" : undefined,
+              }}
+            >
+              <Show when={(isDesktop() && (desktopV2ReviewOpen() || desktopFileTreeOpen())) || narrowWorkbenchOpen()}>
                 <div class="min-h-0 flex-1">
                   <SessionSidePanel
+                    divider={() => workbenchDivider}
                     canReview={canReview}
                     diffs={reviewDiffs}
                     diffsReady={reviewReady}
@@ -2548,50 +3157,83 @@ export default function Page() {
                     focusReviewDiff={focusReviewDiff}
                     reviewSnap={ui.reviewSnap}
                     size={size}
-                    stacked={desktopV2PanelLayout().stacked}
-                  />
-                </div>
-              </Show>
-              <Show when={desktopV2PanelLayout().stacked}>
-                <div class="relative h-2 shrink-0" onPointerDown={() => size.start()}>
-                  <ResizeHandle
-                    class="!relative !inset-auto !h-full !w-full !transform-none"
-                    direction="vertical"
-                    size={layout.terminal.height()}
-                    min={100}
-                    max={typeof window === "undefined" ? 600 : window.innerHeight * 0.6}
-                    collapseThreshold={50}
-                    onResize={(height) => {
-                      size.touch()
-                      layout.terminal.resize(height)
+                    stacked={false}
+                    narrow={narrowWorkbenchOpen() || compactWorkbench()}
+                    fullWorkbench={fullWorkbench()}
+                    onFullWorkbenchChange={(expanded) => {
+                      if (!isDesktop() || compactWorkbench()) {
+                        if (!expanded) {
+                          view().reviewPanel.close()
+                          layout.fileTree.close()
+                          setUi("workbenchFull", false)
+                          const owner = sessionOwnership.capture()
+                          const source = serverSDK()
+                          queueMicrotask(() => {
+                            if (owner.current() && serverSDK() === source && !fullWorkbench()) focusInput()
+                          })
+                        }
+                        return
+                      }
+                      setUi("workbenchFull", expanded)
                     }}
-                    onCollapse={() => view().terminal.close()}
                   />
-                </div>
-              </Show>
-              <Show when={terminalOpen()}>
-                <div
-                  classList={{
-                    "min-h-0 shrink-0": desktopV2PanelLayout().stacked,
-                    "min-h-0 flex-1": !desktopV2PanelLayout().stacked,
-                  }}
-                >
-                  <TerminalPanelV2 stacked={desktopV2PanelLayout().stacked} />
                 </div>
               </Show>
             </div>
           </Show>
         </Show>
-        <Show when={executionDockVisible() && executionDock.opened}>
-          <div
-            class="absolute inset-y-0 right-0 z-30 w-[min(380px,36vw)] rounded-l-[16px] shadow-[var(--v2-elevation-floating)]"
-            style={{ animation: "session-side-panel-enter 260ms ease-out" }}
-          >
-            <SessionExecutionDock opened onOpenChange={(opened) => setExecutionDock("opened", opened)} />
-          </div>
+        <Show when={executionDockVisible() && executionDock.opened && executionDock.current} keyed>
+          {(current) => (
+            <SessionExecutionOverlay
+              narrow={!isDesktop()}
+              origin={executionDock.origin}
+              current={() => executionDock.current === current && current()}
+              onClose={() => setExecutionOpened(false)}
+            >
+              <SessionExecutionDock
+                opened
+                onOpenChange={setExecutionOpened}
+                trace={executionTrace()}
+                evidence={executionEvidence()}
+                directory={sdk().directory}
+                onReviewApproval={reviewExecutionApproval}
+              />
+            </SessionExecutionOverlay>
+          )}
         </Show>
       </div>
 
+      <Show when={executionDockVisible() && executionTrace().phase !== "idle"}>
+        <SessionExecutionStatusBar
+          trace={executionTrace()}
+          evidence={executionEvidence()}
+          label={executionStatusLabel()}
+          opened={executionDock.opened}
+          onOpen={() => setExecutionOpened(!executionDock.opened)}
+        />
+      </Show>
+
+      <Show when={newSessionDesign() && terminalOpen()}>
+        <section
+          data-component="session-bottom-terminal"
+          class="relative min-h-0 shrink-0 border-t border-v2-border-border-muted"
+          style={{ height: `${terminalEffectiveHeight()}px` }}
+        >
+          <ResizeHandle
+            direction="vertical"
+            size={terminalEffectiveHeight()}
+            min={Math.min(100, terminalHeightMax())}
+            max={terminalHeightMax()}
+            collapseThreshold={50}
+            onResize={(height) => {
+              size.touch()
+              layout.terminal.resize(height)
+            }}
+            onCollapse={() => view().terminal.close()}
+          />
+          <TerminalPanelV2 stacked height={terminalEffectiveHeight()} />
+        </section>
+      </Show>
       <Show when={!newSessionDesign()}>
         <TerminalPanel />
       </Show>

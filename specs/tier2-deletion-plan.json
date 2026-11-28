@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-07-28",
-  "workspace": "E:\\Arforge-Agent",
+  "workspace": "<arforge-checkout>",
   "status": "executed-recoverable",
   "purpose": "Retire the frozen Python CLI and Tauri product shell only after parity, database, recovery, and owner-approval gates pass.",
   "authorization": {
@@ -200,7 +200,7 @@
   ],
   "preconditions": [
     "The owner approves exactly option A or option B.",
-    "All listed paths resolve inside E:\\Arforge-Agent and no target is a reparse point escaping the workspace.",
+    "All listed paths resolve inside <arforge-checkout> and no target is a reparse point escaping the workspace.",
     "The 191-method ownership audit passes with 61 Python capability methods, 130 TypeScript-native methods, and all 58 semantic replacements covered by source-level UI gates.",
     "Workflow Graph PostgreSQL migration is applied and verified, or an owner-approved database exception is recorded.",
     "A reversible profile/export archive and a verified PostgreSQL backup exist before retirement.",

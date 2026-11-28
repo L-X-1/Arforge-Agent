@@ -3,25 +3,39 @@ import { useSync } from "@/context/sync"
 import { Dialog } from "@arforge-ai/ui/dialog"
 import { List } from "@arforge-ai/ui/list"
 import { Switch } from "@arforge-ai/ui/switch"
+import { Button } from "@arforge-ai/ui/button"
 import { useLanguage } from "@/context/language"
 import { useMcpToggle } from "@/context/mcp"
+import { useSDK } from "@/context/sdk"
+import type { McpConnectionStatus } from "@/context/global-sync/types"
+import { useControlApprovalLauncher } from "./control-approval/control-approval-center"
+import { McpQuickStatus } from "./mcp-quick-status"
+import { mcpStatusLabelKey } from "./mcp-status"
 
-const statusLabels = {
-  connected: "mcp.status.connected",
-  failed: "mcp.status.failed",
-  needs_auth: "mcp.status.needs_auth",
-  needs_client_registration: "mcp.status.needs_client_registration",
-  disabled: "mcp.status.disabled",
-} as const
+type McpListItem = { name: string; status?: McpConnectionStatus["status"] }
 
 export const DialogSelectMcp: Component = () => {
   const sync = useSync()
   const language = useLanguage()
+  const sdk = useSDK()
+  const approval = useControlApprovalLauncher()
+  const review = () => {
+    approval.registerLocation(sdk().directory, sdk().scope)
+    approval.open()
+  }
 
-  const items = createMemo(() =>
-    Object.entries(sync().data.mcp ?? {})
-      .map(([name, status]) => ({ name, status: status.status }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+  const names = createMemo(
+    () => Object.keys(sync().data.mcp ?? {}).sort((a, b) => a.localeCompare(b)),
+    [],
+    { equals: (prev, next) => prev.length === next.length && prev.every((name, i) => name === next[i]) },
+  )
+  const items = createMemo<McpListItem[]>(() =>
+    names().map((name) => ({
+      name,
+      get status() {
+        return sync().data.mcp[name]?.status
+      },
+    })),
   )
 
   const toggle = useMcpToggle()
@@ -34,30 +48,33 @@ export const DialogSelectMcp: Component = () => {
       title={language.t("dialog.mcp.title")}
       description={language.t("dialog.mcp.description", { enabled: enabledCount(), total: totalCount() })}
     >
-      <List
+      <McpQuickStatus toggle={toggle} />
+      <List<McpListItem>
         class="px-3"
         search={{ placeholder: language.t("common.search.placeholder"), autofocus: true }}
         emptyMessage={language.t("dialog.mcp.empty")}
         key={(x) => x?.name ?? ""}
-        items={items}
+        items={(filter) => (filter ? items().map((item) => ({ ...item })) : items())}
         filterKeys={["name", "status"]}
         sortBy={(a, b) => a.name.localeCompare(b.name)}
         onSelect={(x) => {
-          if (!x || x.status === "pending" || toggle.isPending) return
-          toggle.mutate(x.name)
+          if (!x) return
+          if (x.status === "needs_approval") return review()
+          if (x.status !== "pending" && !toggle.blocked) toggle.mutate(x.name)
         }}
       >
         {(i) => {
           const mcpStatus = () => sync().data.mcp[i.name]
           const status = () => mcpStatus()?.status
           const statusLabel = () => {
-            const key = status() ? statusLabels[status() as keyof typeof statusLabels] : undefined
+            const key = mcpStatusLabelKey(status())
             if (!key) return
             return language.t(key)
           }
           const error = () => {
             const s = mcpStatus()
             if (s?.status === "failed" || s?.status === "needs_client_registration") return s.error
+            if (s?.status === "needs_approval") return s.reason
           }
           const enabled = () => status() === "connected"
           return (
@@ -73,15 +90,24 @@ export const DialogSelectMcp: Component = () => {
                   <span class="text-11-regular text-text-weaker truncate">{error()}</span>
                 </Show>
               </div>
-              <div onClick={(e) => e.stopPropagation()}>
-                <Switch
-                  checked={enabled()}
-                  disabled={status() === "pending" || (toggle.isPending && toggle.variables === i.name)}
-                  onChange={() => {
-                    if (toggle.isPending) return
-                    toggle.mutate(i.name)
-                  }}
-                />
+              <div class="shrink-0" onClick={(e) => e.stopPropagation()}>
+                <Show
+                  when={status() === "needs_approval"}
+                  fallback={
+                    <Switch
+                      checked={enabled()}
+                      disabled={status() === "pending" || toggle.blocked}
+                      onChange={() => {
+                        if (toggle.blocked) return
+                        toggle.mutate(i.name)
+                      }}
+                    />
+                  }
+                >
+                  <Button size="small" variant="secondary" onClick={review}>
+                    {language.t("mcp.approval.review")}
+                  </Button>
+                </Show>
               </div>
             </div>
           )

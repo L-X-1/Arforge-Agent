@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test"
-import { FileSystem, Integration, Permission, Project, Reference, Session, Workspace } from "../src"
+import { AgentRuntime, FileSystem, Integration, Permission, Project, Reference, Session, Workspace } from "../src"
 import { EventManifest } from "../src/event-manifest"
 import { IdeEvent } from "../src/ide-event"
+import { McpEvent } from "../src/mcp-event"
 import { SessionEvent } from "../src/session-event"
+import { SessionStatusEvent } from "../src/session-status-event"
 import { SessionTodo } from "../src/session-todo"
 import { SessionV1 } from "../src/session-v1"
 import { WorkspaceEvent } from "../src/workspace-event"
 
 describe("public event manifest", () => {
   test("owns the complete public event surface", () => {
-    expect(EventManifest.ServerDefinitions.length).toBe(79)
-    expect(EventManifest.Definitions.length).toBe(109)
+    expect(EventManifest.ServerDefinitions.length).toBe(142)
+    expect(EventManifest.Definitions.length).toBe(171)
     expect(SessionV1.Event.Definitions).toEqual([
       SessionV1.Event.Created,
       SessionV1.Event.Updated,
@@ -23,8 +25,25 @@ describe("public event manifest", () => {
       SessionV1.Event.Diff,
       SessionV1.Event.Error,
     ])
-    expect(EventManifest.Latest.size).toBe(109)
-    expect(EventManifest.Durable.size).toBe(40)
+    expect(EventManifest.Latest.size).toBe(EventManifest.Definitions.length)
+    expect(EventManifest.Durable.size).toBe(105)
+  })
+
+  test("native events retain the canonical pre-step session error without other V1 live events", () => {
+    expect(EventManifest.ServerDefinitions.filter((definition) => definition.type === "session.error")).toEqual([
+      SessionV1.Event.Error,
+    ])
+    expect(EventManifest.ServerDefinitions.find((definition) => definition.type === "session.error")).toBe(
+      SessionV1.Event.Error,
+    )
+    const live = SessionV1.Event.Definitions.filter((definition) => definition.durable === undefined)
+    const nativeLive = EventManifest.ServerDefinitions.filter((definition) =>
+      live.some((event) => event.type === definition.type),
+    )
+    expect(nativeLive).toEqual([SessionV1.Event.Error])
+    expect(SessionV1.Event.Error.durable).toBeUndefined()
+    expect(EventManifest.ServerDefinitions).toContain(SessionStatusEvent.Status)
+    expect(EventManifest.ServerDefinitions).not.toContain(SessionStatusEvent.Idle)
   })
 
   test("uses canonical definitions for current public events", () => {
@@ -37,6 +56,10 @@ describe("public event manifest", () => {
     expect(EventManifest.Latest.get("session.next.context.fusion.prepared")).toBe(SessionEvent.ContextFusionPrepared)
     expect(EventManifest.Latest.get("todo.updated")).toBe(SessionTodo.Event.Updated)
     expect(EventManifest.Latest.get("project.updated")).toBe(Project.Event.Updated)
+    expect(EventManifest.ServerDefinitions).toContain(Project.Event.Updated)
+    expect(EventManifest.Latest.get("mcp.status.changed")).toBe(McpEvent.StatusChanged)
+    expect(EventManifest.ServerDefinitions).toContain(McpEvent.StatusChanged)
+    expect(McpEvent.StatusChanged.durable).toBeUndefined()
     expect(Project.Event.Definitions).toEqual([Project.Event.Updated])
     expect(FileSystem.Event.Definitions).toEqual([FileSystem.Event.Edited])
     expect(Integration.Event.Definitions).toEqual([Integration.Event.Updated, Integration.Event.ConnectionUpdated])
@@ -55,5 +78,9 @@ describe("public event manifest", () => {
     expect(EventManifest.Durable.get("session.next.step.ended.2")).toBe(SessionEvent.Step.Ended)
     expect(EventManifest.Durable.get("session.next.memory.context.prepared.1")).toBe(SessionEvent.MemoryContextPrepared)
     expect(EventManifest.Durable.get("session.next.context.fusion.prepared.1")).toBe(SessionEvent.ContextFusionPrepared)
+    expect(EventManifest.Durable.get("session.next.rewind.recorded.1")).toBe(SessionEvent.RewindRecorded)
+    expect(EventManifest.Durable.get("agent.action.authorization-granted.1")).toBe(
+      AgentRuntime.Event.ActionAuthorizationGranted,
+    )
   })
 })

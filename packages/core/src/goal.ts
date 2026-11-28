@@ -1,10 +1,11 @@
 export * as GoalV2 from "./goal"
 
-import { and, asc, desc, eq, inArray, max } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, max, sql } from "drizzle-orm"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Goal } from "@arforge-ai/schema/goal"
 import { SessionMessage } from "@arforge-ai/schema/session-message"
 import { Database } from "./database/database"
+import { usesPostgres } from "./database/dialect"
 import { makeLocationNode } from "./effect/app-node"
 import { EventV2 } from "./event"
 import { SessionSchema } from "./session/schema"
@@ -130,15 +131,17 @@ const layer = Layer.effect(
       const goal = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockGoalQueue(tx, input.sessionID)
             const active = yield* tx
               .select({ id: GoalTable.id })
               .from(GoalTable)
               .where(and(eq(GoalTable.session_id, input.sessionID), inArray(GoalTable.status, ActiveStatuses)))
               .get()
             const status: Status = input.queue === true || active ? "queued" : "active"
+            // PostgreSQL can return the bigint aggregate as a string.
             const queuePosition =
               status === "queued"
-                ? ((yield* tx
+                ? Number((yield* tx
                     .select({ value: max(GoalTable.queue_position) })
                     .from(GoalTable)
                     .where(and(eq(GoalTable.session_id, input.sessionID), eq(GoalTable.status, "queued")))
@@ -208,6 +211,7 @@ const layer = Layer.effect(
       const result = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockGoalQueue(tx, input.sessionID)
             const current = yield* tx
               .select()
               .from(GoalTable)
@@ -341,10 +345,12 @@ const layer = Layer.effect(
       yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockGoalQueue(tx, input.sessionID)
+            const owner = and(eq(GoalTable.id, input.goalID), eq(GoalTable.session_id, input.sessionID))
             const current = yield* tx
               .select()
               .from(GoalTable)
-              .where(and(eq(GoalTable.id, input.goalID), eq(GoalTable.session_id, input.sessionID)))
+              .where(owner)
               .get()
             if (!current) return yield* new NotFoundError(input)
             if (current.revision !== input.expectedRevision)
@@ -359,7 +365,20 @@ const layer = Layer.effect(
                 status: current.status,
                 action: "delete",
               })
-            yield* tx.delete(GoalTable).where(eq(GoalTable.id, input.goalID)).run()
+            const removed = yield* tx
+              .delete(GoalTable)
+              .where(and(owner, eq(GoalTable.status, "queued"), eq(GoalTable.revision, input.expectedRevision)))
+              .returning({ id: GoalTable.id })
+              .get()
+            if (!removed) {
+              const latest = yield* tx.select({ revision: GoalTable.revision }).from(GoalTable).where(owner).get()
+              if (!latest) return yield* new NotFoundError(input)
+              return yield* new StaleRevisionError({
+                goalID: input.goalID,
+                expectedRevision: input.expectedRevision,
+                actualRevision: latest.revision,
+              })
+            }
             const queued = yield* tx
               .select()
               .from(GoalTable)
@@ -389,6 +408,7 @@ const layer = Layer.effect(
       yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockGoalQueue(tx, input.sessionID)
             const queued = yield* tx
               .select()
               .from(GoalTable)
@@ -407,27 +427,33 @@ const layer = Layer.effect(
             const byID = new Map(queued.map((goal) => [goal.id, goal]))
             yield* Effect.forEach(
               input.goals,
-              (goal, position) => {
+              (goal, position) => Effect.gen(function* () {
                 const current = byID.get(goal.id)!
                 if (current.revision !== goal.revision)
-                  return Effect.fail(
-                    new StaleRevisionError({
-                      goalID: goal.id,
-                      expectedRevision: goal.revision,
-                      actualRevision: current.revision,
-                    }),
-                  )
-                return tx
+                  return yield* new StaleRevisionError({
+                    goalID: goal.id,
+                    expectedRevision: goal.revision,
+                    actualRevision: current.revision,
+                  })
+                const updated = yield* tx
                   .update(GoalTable)
                   .set({
                     queue_position: position + 1,
                     revision: current.revision + 1,
                     time_updated: Date.now(),
                   })
-                  .where(and(eq(GoalTable.id, goal.id), eq(GoalTable.revision, goal.revision)))
-                  .run()
-                  .pipe(Effect.orDie)
-              },
+                  .where(and(
+                    eq(GoalTable.id, goal.id),
+                    eq(GoalTable.session_id, input.sessionID),
+                    eq(GoalTable.status, "queued"),
+                    eq(GoalTable.revision, goal.revision),
+                  ))
+                  .returning({ id: GoalTable.id })
+                  .get()
+                if (!updated) return yield* new InvalidQueueError({
+                  message: "The queued goals changed during reordering",
+                })
+              }),
               { discard: true },
             )
           }),
@@ -472,6 +498,13 @@ function fromRow(row: typeof GoalTable.$inferSelect): Info {
       finished: row.time_finished ? DateTime.makeUnsafe(row.time_finished) : undefined,
     },
   })
+}
+
+function lockGoalQueue(tx: Database.Transaction, sessionID: SessionSchema.ID) {
+  // In PostgreSQL an active-goal transition can change the queue while another writer reads it.
+  return usesPostgres
+    ? tx.run(sql`SELECT pg_advisory_xact_lock(hashtextextended('goal-queue:' || ${sessionID}::text, 0))`).pipe(Effect.asVoid)
+    : Effect.void
 }
 
 function toPage(items: ReadonlyArray<Info>): Page {

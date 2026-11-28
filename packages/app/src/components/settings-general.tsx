@@ -1,4 +1,4 @@
-import { Component, Show, createMemo, createResource, onMount, type JSX } from "solid-js"
+import { Component, Show, createMemo, createResource, onCleanup, onMount, type JSX } from "solid-js"
 import { Button } from "@arforge-ai/ui/button"
 import { Icon } from "@arforge-ai/ui/icon"
 import { Select } from "@arforge-ai/ui/select"
@@ -28,14 +28,8 @@ import {
   useSettings,
 } from "@/context/settings"
 import { decode64 } from "@/utils/base64"
-import { playSoundById, SOUND_OPTIONS } from "@/utils/sound"
+import { createSoundPreview, SOUND_OPTIONS } from "@/utils/sound"
 import { SettingsList } from "./settings-list"
-
-let demoSoundState = {
-  cleanup: undefined as (() => void) | undefined,
-  timeout: undefined as NodeJS.Timeout | undefined,
-  run: 0,
-}
 
 type ThemeOption = {
   id: string
@@ -54,33 +48,6 @@ type ShellSelectOption = {
   label: string
 }
 
-// To prevent audio from overlapping/playing very quickly when navigating the settings menus,
-// delay the playback by 100ms during quick selection changes and pause existing sounds.
-const stopDemoSound = () => {
-  demoSoundState.run += 1
-  if (demoSoundState.cleanup) {
-    demoSoundState.cleanup()
-  }
-  clearTimeout(demoSoundState.timeout)
-  demoSoundState.cleanup = undefined
-}
-
-const playDemoSound = (id: string | undefined) => {
-  stopDemoSound()
-  if (!id) return
-
-  const run = ++demoSoundState.run
-  demoSoundState.timeout = setTimeout(() => {
-    void playSoundById(id).then((cleanup) => {
-      if (demoSoundState.run !== run) {
-        cleanup?.()
-        return
-      }
-      demoSoundState.cleanup = cleanup
-    })
-  }, 100)
-}
-
 export const SettingsGeneral: Component = () => {
   const theme = useTheme()
   const language = useLanguage()
@@ -89,6 +56,8 @@ export const SettingsGeneral: Component = () => {
   const dialog = useDialog()
   const params = useParams()
   const settings = useSettings()
+  const soundPreview = createSoundPreview()
+  onCleanup(soundPreview.stop)
 
   const updater = useUpdaterAction()
 
@@ -232,18 +201,18 @@ export const SettingsGeneral: Component = () => {
     label: (o: (typeof soundOptions)[number]) => language.t(o.label),
     onHighlight: (option: (typeof soundOptions)[number] | undefined) => {
       if (!option) return
-      playDemoSound(option.id === "none" ? undefined : option.id)
+      return soundPreview.play(option.id === "none" ? undefined : option.id)
     },
     onSelect: (option: (typeof soundOptions)[number] | undefined) => {
       if (!option) return
       if (option.id === "none") {
         setEnabled(false)
-        stopDemoSound()
+        soundPreview.stop()
         return
       }
       setEnabled(true)
       set(option.id)
-      playDemoSound(option.id)
+      soundPreview.play(option.id)
     },
     variant: "secondary" as const,
     size: "small" as const,

@@ -62,6 +62,9 @@ def test_electron_runtime_and_packager_both_use_the_canonical_icon_path() -> Non
     assert "win.setIcon(icon)" in windows
     assert "win.setAppDetails({" in windows
     assert "appIconPath: iconPath()" in windows
-    assert "icon: `resources/icons/icon.ico`" in builder
-    assert "installerIcon: `resources/icons/icon.ico`" in builder
-    assert "installerHeaderIcon: `resources/icons/icon.ico`" in builder
+    assert 'const iconDirectory = process.env.ARFORGE_DESKTOP_ICON_DIR || "resources/icons"' in builder
+    assert 'from: `${iconDirectory}/`' in builder
+    assert 'to: "icons/"' in builder
+    assert 'icon: path.join(iconDirectory, "icon.ico")' in builder
+    assert 'installerIcon: path.join(iconDirectory, "icon.ico")' in builder
+    assert 'installerHeaderIcon: path.join(iconDirectory, "icon.ico")' in builder

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.engine import make_url
 
 
 def test_database_args_keep_password_out_of_command():
@@ -72,3 +76,49 @@ def test_pg_tool_can_be_discovered_from_configured_bin(monkeypatch, tmp_path):
     executable.write_bytes(b"")
     monkeypatch.setenv("ARFORGE_PG_BIN", str(tmp_path))
     assert backup._find_pg_tool("pg_dump") == str(executable)
+
+
+@pytest.mark.parametrize(
+    ("database", "multiagent_url", "expected_database"),
+    [
+        ("main", "", "arforge"),
+        ("multiagent", "", "arforge_ma"),
+        ("multiagent", "postgresql://app@localhost:5433/teams", "teams"),
+    ],
+)
+def test_restore_drill_reads_selected_source_with_maintenance_role(
+    monkeypatch, tmp_path, capsys, database, multiagent_url, expected_database
+):
+    from scripts import postgres_restore_drill as drill
+
+    archive = tmp_path / "owned.dump"
+    archive.write_bytes(b"PGDMP-fixture")
+    config = tmp_path / "test.env"
+    config.write_text(
+        "\n".join([
+            "ARFORGE_DB_URL=postgresql://app@localhost:5433/arforge",
+            f"ARFORGE_MULTIAGENT_DB_URL={multiagent_url}",
+            "ARFORGE_DB_ADMIN_URL=postgresql://maintenance@localhost:5433/maintenance_db",
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("ARFORGE_DB_ADMIN_URL", raising=False)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["drill", str(archive), "--private-env", str(config), "--database", database],
+    )
+    monkeypatch.setattr(drill, "_find_pg_tool", lambda name: name)
+    monkeypatch.setattr(drill, "verify_backup", lambda path: SimpleNamespace(success=True))
+
+    def restore_evidence(psql, private_copy, source, maintenance, target, name):
+        assert make_url(source).username == "maintenance"
+        assert make_url(source).database == expected_database
+        assert make_url(maintenance).database == "maintenance_db"
+        assert make_url(target).database == name
+        assert make_url(target).username == "maintenance"
+        assert name.startswith(drill.TARGET_PREFIX)
+        return {}, {}
+
+    monkeypatch.setattr(drill, "_restore_evidence", restore_evidence)
+    assert drill.main() == 0
+    assert expected_database in capsys.readouterr().out

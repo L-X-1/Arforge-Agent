@@ -80,6 +80,13 @@ export const TaskGraphHandler = HttpApiBuilder.group(Api, "server.taskGraph", (h
           const tasks = yield* TaskGraphV2.Service
           return { data: { deleted: yield* tasks.clear({ ...ctx.params, ...ctx.payload }) } }
         }),
+      )
+      .handle(
+        "taskGraph.clearConfirmed",
+        Effect.fn(function* (ctx) {
+          const tasks = yield* TaskGraphV2.Service
+          return { data: { deleted: yield* mapErrors(tasks.clearConfirmed({ ...ctx.params, ...ctx.payload })) } }
+        }),
       ),
 )
 
@@ -89,6 +96,7 @@ type ApiError<E> = E extends
   ? InvalidRequestError
   : E extends
         | TaskGraphV2.BlockedError
+        | TaskGraphV2.ClearConflictError
         | TaskGraphV2.InvalidStateError
         | TaskGraphV2.LimitError
         | TaskGraphV2.MutationRejectedError
@@ -107,6 +115,15 @@ function mapErrors<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Ap
 function toApiError(error: unknown): unknown {
   if (typeof error !== "object" || error === null || !("_tag" in error)) return error
   switch (error._tag) {
+    case "TaskGraph.ClearConflictError": {
+      const value = error as TaskGraphV2.ClearConflictError
+      return new ConflictError({
+        resource: value.sessionID,
+        message: value.protectedTaskIDs?.length
+          ? "Some cancelled tasks are still prerequisites for active tasks. Change the dependencies before clearing them."
+          : "The confirmed terminal tasks changed.",
+      })
+    }
     case "TaskGraph.NotFoundError": {
       const value = error as TaskGraphV2.NotFoundError
       return new TaskNotFoundError({

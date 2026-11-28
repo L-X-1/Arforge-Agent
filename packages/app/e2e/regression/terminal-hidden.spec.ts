@@ -95,19 +95,20 @@ test("unmounts the terminal panel while it is hidden", async ({ page }) => {
   await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
   await expectSessionTitle(page, title)
 
-  await page.keyboard.press("Control+Backquote")
+  const toggle = page.getByRole("button", { name: "Toggle terminal", exact: true })
+  await toggle.click()
   const panel = page.locator("#terminal-panel")
   await expect(panel).toHaveAttribute("aria-hidden", "false")
   await expect(page.locator('[data-component="terminal"]')).toBeVisible()
 
-  await page.keyboard.press("Control+Backquote")
+  await toggle.click()
   await expect(panel).toHaveCount(0)
   await expect(page.locator('[data-component="terminal"]')).toHaveCount(0)
 
   await page.setViewportSize({ width: 1200, height: 700 })
   await expect(page.locator('[data-component="terminal"]')).toHaveCount(0)
 
-  await page.keyboard.press("Control+Backquote")
+  await toggle.click()
   await expect(panel).toBeVisible()
   await expect(page.locator('[data-component="terminal"]')).toBeVisible()
 })

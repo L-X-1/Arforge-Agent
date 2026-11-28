@@ -16,7 +16,7 @@ import { ServerSDK } from "./server-sdk"
 import {
   bootstrapDirectory,
   bootstrapGlobal,
-  clearProviderRev,
+  clearDirectoryBootstrap,
   loadAgentsQuery,
   loadCommands,
   loadGlobalConfigQuery,
@@ -29,11 +29,11 @@ import { createChildStoreManager } from "./global-sync/child-store"
 import { applyDirectoryEvent, applyGlobalEvent } from "./global-sync/event-reducer"
 import { estimateRootSessionTotal, loadRootSessions, loadRootSessionsV1 } from "./global-sync/session-load"
 import { trimSessions } from "./global-sync/session-trim"
-import type { ProjectMeta } from "./global-sync/types"
+import type { McpConnectionStatus, ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
-import type { SolidQueryOptions } from "@tanstack/solid-query"
+import type { QueryClient, SolidQueryOptions } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
 import { directoryKey } from "./global-sync/utils"
 import { PathKey } from "@/utils/path-key"
@@ -50,7 +50,6 @@ import { persisted } from "@/utils/persist"
 import type { ServerApi } from "@/utils/server"
 import type {
   McpListInput,
-  McpListOutput,
   McpResource,
   McpResourceCatalogInput,
   McpResourceCatalogOutput,
@@ -59,6 +58,10 @@ import type {
 } from "@arforge-ai/client/promise"
 import { toggleMcp } from "./global-sync/mcp"
 import { createServerSession, type ServerSession } from "./server-session"
+import { createRequestLifetime } from "./request-lifetime"
+import { createDirectoryAccess } from "./directory-access"
+import { assertBootstrapReadCurrent, bootstrapReadQuery, retryBootstrapRead } from "./global-sync/bootstrap-read"
+import { createPendingRequestRetirement } from "./global-sync/permission-retirement"
 
 type GlobalStore = {
   ready: boolean
@@ -72,7 +75,9 @@ type GlobalStore = {
 }
 
 type McpListApi = {
-  readonly list: (input?: McpListInput) => Promise<McpListOutput>
+  readonly list: (input?: McpListInput) => Promise<{
+    readonly data: ReadonlyArray<{ readonly name: string; readonly status: McpConnectionStatus }>
+  }>
 }
 
 type McpResourceApi = {
@@ -96,20 +101,23 @@ export const loadMcpQuery = (
   api: McpListApi,
   legacy?: ArforgeClient,
   protocol?: Promise<"v1" | "v2">,
-): ApiQueryOptions<Record<string, McpServer["status"]>, readonly [ServerScope, string, "mcp"]> =>
+  bootstrapCurrent?: () => boolean,
+): ApiQueryOptions<Record<string, McpConnectionStatus>, readonly [ServerScope, string, "mcp"]> =>
   queryOptions<
-    Record<string, McpServer["status"]>,
+    Record<string, McpConnectionStatus>,
     Error,
-    Record<string, McpServer["status"]>,
+    Record<string, McpConnectionStatus>,
     readonly [ServerScope, string, "mcp"]
   >({
-    queryKey: [scope, directory, "mcp"] as const,
-    queryFn: async () => {
-      if ((await protocol) === "v1" && legacy) return (await legacy.mcp.status()).data ?? {}
-      return api
-        .list({ location: { directory } })
-        .then((result) => Object.fromEntries(result.data.map((server) => [server.name, server.status])))
-    },
+    queryKey: [scope, directoryKey(directory), "mcp"] as const,
+    ...bootstrapReadQuery(
+      async (read) => {
+        if ((await protocol) === "v1" && legacy) return (await read(() => legacy.mcp.status())).data ?? {}
+        return read(() => api.list({ location: { directory } }))
+          .then((result) => Object.fromEntries(result.data.map((server) => [server.name, server.status])))
+      },
+      bootstrapCurrent,
+    ),
   })
 
 export const loadMcpResourcesQuery = (
@@ -118,6 +126,7 @@ export const loadMcpResourcesQuery = (
   api: McpResourceApi,
   legacy?: ArforgeClient,
   protocol?: Promise<"v1" | "v2">,
+  bootstrapCurrent?: () => boolean,
 ): ApiQueryOptions<Record<string, McpResource>, readonly [ServerScope, string, "mcpResources"]> =>
   queryOptions<
     Record<string, McpResource>,
@@ -125,22 +134,22 @@ export const loadMcpResourcesQuery = (
     Record<string, McpResource>,
     readonly [ServerScope, string, "mcpResources"]
   >({
-    queryKey: [scope, directory, "mcpResources"] as const,
-    queryFn: async () => {
-      if ((await protocol) === "v1" && legacy) {
-        return Object.fromEntries(
-          Object.entries((await legacy.experimental.resource.list()).data ?? {}).map(([key, resource]) => [
-            key,
-            { ...resource, server: resource.client },
-          ]),
-        )
-      }
-      return api.resource
-        .catalog({ location: { directory } })
-        .then((result) =>
-          Object.fromEntries(result.data.resources.map((resource) => [`${resource.server}:${resource.uri}`, resource])),
-        )
-    },
+    queryKey: [scope, directoryKey(directory), "mcpResources"] as const,
+    ...bootstrapReadQuery(
+      async (read) => {
+        if ((await protocol) === "v1" && legacy) {
+          return Object.fromEntries(
+            Object.entries((await read(() => legacy.experimental.resource.list())).data ?? {}).map(([key, resource]) => [
+              key,
+              { ...resource, server: resource.client },
+            ]),
+          )
+        }
+        const result = await read(() => api.resource.catalog({ location: { directory } }))
+        return Object.fromEntries(result.data.resources.map((resource) => [`${resource.server}:${resource.uri}`, resource]))
+      },
+      bootstrapCurrent,
+    ),
     placeholderData: {},
   })
 
@@ -250,10 +259,19 @@ function makeQueryOptionsApi(
 }
 export type QueryOptionsApi = ReturnType<typeof makeQueryOptionsApi>
 
-export function createServerSyncContextInner(serverSDK: ServerSDK) {
+export function createServerSyncContextInner(serverSDK: ServerSDK, homeSessionQueryClient?: QueryClient) {
   const language = useLanguage()
   const owner = getOwner()
   if (!owner) throw new Error("ServerSync must be created within owner")
+
+  const lifetime = createRequestLifetime(typeof window === "undefined" ? undefined : window, () => {
+    for (const directory of Object.keys(directoryAccess.data)) void directoryAccess.check(directory, { force: true })
+    for (const directory of Object.keys(children.children)) {
+      if (!children.active(directory)) continue
+      void loadSessions(directory).catch((error) => console.error("Failed to resume session loading", error))
+    }
+  })
+  onCleanup(() => lifetime.dispose())
 
   const sdkCache = new Map<string, ArforgeClient>()
   const booting = new Map<string, Promise<void>>()
@@ -273,8 +291,72 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   }
 
   const session = createServerSession(serverSDK.client, serverSDK.api.session, serverSDK.api.message, {
+    capture: lifetime.capture,
     protocol: serverSDK.protocol,
+    latestRewind: async (sessionID) => (await serverSDK.protocol) === "v2"
+      ? serverSDK.operationsApi.sessions.rewindLatest({ sessionID })
+      : null,
   })
+  const pendingRequestError = (error: unknown, retry: () => void) =>
+    showToast({
+      variant: "error",
+      title: language.t("common.requestFailed"),
+      description: formatServerError(error, language.t),
+      actions: [{ label: language.t("common.retry"), onClick: retry }],
+    })
+  const permissionRetirement = createPendingRequestRetirement("permission", {
+    get: (sessionID) => session.data.permission[sessionID] ?? [],
+    set: (sessionID, requests) => session.set("permission", sessionID, requests),
+    capture: lifetime.capture,
+    read: async (sessionID, current) => {
+      const info = session.get(sessionID) ?? (await session.resolve(sessionID))
+      assertBootstrapReadCurrent(current)
+      if ((await serverSDK.protocol) === "v1") {
+        assertBootstrapReadCurrent(current)
+        const result = await sdkFor(info.directory).permission.list()
+        if (!Array.isArray(result.data)) throw new TypeError("Invalid pending permission response")
+        return result.data
+      }
+      assertBootstrapReadCurrent(current)
+      return (
+        await serverSDK.api.permission.request.list({
+          location: { directory: info.directory, ...(info.workspaceID ? { workspace: info.workspaceID } : {}) },
+        })
+      ).data
+    },
+    onError: pendingRequestError,
+  })
+  const questionRetirement = createPendingRequestRetirement("question", {
+    get: (sessionID) => session.data.question[sessionID] ?? [],
+    set: (sessionID, requests) => session.set("question", sessionID, requests),
+    capture: lifetime.capture,
+    read: async (sessionID, current) => {
+      const protocol = await serverSDK.protocol
+      assertBootstrapReadCurrent(current)
+      if (protocol === "v1") {
+        const info = session.get(sessionID) ?? (await session.resolve(sessionID))
+        assertBootstrapReadCurrent(current)
+        const result = await sdkFor(info.directory).question.list()
+        if (!Array.isArray(result.data)) throw new TypeError("Invalid pending question response")
+        return result.data.filter((request) => request.sessionID === sessionID)
+      }
+      return serverSDK.api.question.list({ sessionID }, { signal: AbortSignal.timeout(8_000) })
+    },
+    onError: pendingRequestError,
+  })
+  onCleanup(() => {
+    permissionRetirement.dispose()
+    questionRetirement.dispose()
+  })
+  const directoryAccess = createDirectoryAccess(async (directory) => {
+    if ((await serverSDK.protocol) === "v1") {
+      await sdkFor(directory).file.list({ path: "." })
+      return { directory }
+    }
+    const result = await serverSDK.api.file.list({ location: { directory }, path: "." })
+    return result.location
+  }, lifetime.capture)
+  onCleanup(() => directoryAccess.dispose())
   const queryOptionsApi = makeQueryOptionsApi(
     serverSDK.scope,
     () => serverSDK.client,
@@ -286,6 +368,11 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
     queries: [queryOptionsApi.globalConfig(), queryOptionsApi.providers(null), queryOptionsApi.path(null)],
   }))
+  const refreshProviders = () =>
+    queryClient.invalidateQueries(
+      { predicate: (query) => query.queryKey[0] === serverSDK.scope && query.queryKey[2] === "providers" },
+      { cancelRefetch: true },
+    )
   const activeSessionsQuery = useQuery(() =>
     loadActiveSessionsQuery(serverSDK.scope, {
       active: async () => {
@@ -340,7 +427,13 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   })
 
   const queryClient = useQueryClient()
-  const homeSessions = createHomeSessionIndexCache(queryClient, ServerConnection.key(serverSDK.server))
+  // Session list queries live in the router shell, which mounts below GlobalProvider.
+  const homeSessions = createHomeSessionIndexCache(
+    homeSessionQueryClient ?? queryClient,
+    ServerConnection.key(serverSDK.server),
+    // The shell refreshes its active and archived lists together on reconnect.
+    { refreshOnReconnect: !homeSessionQueryClient },
+  )
 
   let bootedAt = 0
   let bootingRoot = false
@@ -367,6 +460,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   const bootstrap = useQuery(() => ({
     queryKey: [serverSDK.scope, "bootstrap"],
     queryFn: async () => {
+      const current = lifetime.capture()
+      assertBootstrapReadCurrent(current)
       await bootstrapGlobal({
         serverSDK: serverSDK.client,
         serverAPI: serverSDK.api,
@@ -377,7 +472,9 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         formatMoreCount: (count) => language.t("common.moreCountSuffix", { count }),
         setGlobalStore: setBootStore,
         queryClient,
+        isCurrent: current,
       })
+      assertBootstrapReadCurrent(current)
       bootedAt = Date.now()
       return bootedAt
     },
@@ -410,9 +507,15 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       void bootstrapInstance(directory)
     },
     onMcp: (directory, setStore) => {
-      void loadCommands(directory, serverSDK.api.command, sdkFor(directory), serverSDK.protocol)
-        .then((commands) => setStore("command", commands))
+      const captured = lifetime.capture()
+      const child = children.children[directoryKey(directory)]
+      const current = () => captured() && children.children[directoryKey(directory)] === child
+      void loadCommands(directory, serverSDK.api.command, sdkFor(directory), serverSDK.protocol, current)
+        .then((commands) => {
+          if (current()) setStore("command", commands)
+        })
         .catch((err) => {
+          if (!current()) return
           showToast({
             variant: "error",
             title: language.t("toast.project.reloadFailed.title", { project: getFilename(directory) }),
@@ -425,7 +528,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       queue.clear(key)
       sessionMeta.delete(key)
       sdkCache.delete(key)
-      clearProviderRev(serverSDK.scope, key)
+      clearDirectoryBootstrap(serverSDK.scope, key)
     },
     translate: language.t,
     queryOptions: queryOptionsApi,
@@ -435,6 +538,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   })
 
   async function loadSessions(directory: string, options?: { limit?: number }) {
+    if (!lifetime.active()) return
     const key = directoryKey(directory)
     const pending = sessionLoads.get(key)
     if (pending) {
@@ -462,18 +566,26 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     }
 
     const limit = Math.max(retainedLimit + SESSION_RECENT_LIMIT, SESSION_RECENT_LIMIT)
+    const current = lifetime.capture()
     setStore("session_list_status", "loading")
     const promise = queryClient
       .fetchQuery({
         ...queryOptionsApi.sessions(key),
-        queryFn: () =>
-          serverSDK.protocol
-            .then((protocol) =>
-              protocol === "v1"
+        staleTime: 0,
+        queryFn: ({ signal }) => {
+          const queryCurrent = () => current() && !signal.aborted
+          return serverSDK.protocol
+            .then((protocol) => {
+              if (!queryCurrent()) return
+              return protocol === "v1"
                 ? loadRootSessionsV1({ client: sdkFor(directory), directory, limit })
-                : loadRootSessions({ api: serverSDK.api.session, directory, limit }),
-            )
+                : retryBootstrapRead(
+                    () => loadRootSessions({ api: serverSDK.api.session, directory, limit }),
+                    queryCurrent,
+                  )
+            })
             .then((x) => {
+              if (!queryCurrent() || !x) return
               const nonArchived = (x.data ?? [])
                 .filter((s) => !!s?.id)
                 .filter((s) => !s.time?.archived)
@@ -485,7 +597,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
                 permission: session.data.permission,
               })
               batch(() => {
-                next.forEach(session.remember)
+                const remembered = next.map((info) => session.remember(info))
                 setStore(
                   "sessionTotal",
                   estimateRootSessionTotal({
@@ -494,16 +606,18 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
                     limited: x.limited,
                   }),
                 )
-                setStore("session", reconcile(next, { key: "id" }))
+                setStore("session", reconcile(remembered, { key: "id" }))
                 setStore("session_list_status", "ready")
               })
               sessionMeta.set(key, { limit })
             })
             .catch((err) => {
+              if (!queryCurrent()) return
               console.error("Failed to load sessions", err)
               setStore("session_list_status", "error")
             })
-            .then(() => null),
+            .then(() => null)
+        },
       })
       .then(() => {})
 
@@ -516,14 +630,19 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   }
 
   async function bootstrapInstance(directory: string) {
+    if (!lifetime.active()) return
     const key = directoryKey(directory)
     if (!key) return
     const pending = booting.get(key)
     if (pending) return pending
 
     children.pin(key)
+    const captured = lifetime.capture()
     const promise = Promise.resolve().then(async () => {
+      if (!captured()) return
       const child = children.ensureChild(directory)
+      const ownsDirectory = () => lifetime.active() && children.children[key] === child
+      const current = () => captured() && ownsDirectory()
       const cache = children.vcsCache.get(key)
       if (!cache) return
       const sdk = sdkFor(directory)
@@ -546,7 +665,15 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         translate: language.t,
         queryClient,
         session,
+        watchQuestionSnapshot: questionRetirement.watchSnapshot,
         protocol: serverSDK.protocol,
+        isCurrent: current,
+        retry: {
+          canRun: ownsDirectory,
+          run: () => {
+            void bootstrapInstance(directory)
+          },
+        },
       })
     })
 
@@ -575,6 +702,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     })
   }
 
+  let hasConnected = false
   const unsub = serverSDK.event.listen((e) => {
     const directory = e.name
     const key = directoryKey(directory)
@@ -582,15 +710,67 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     const eventType: string = event.type
     const recent = bootingRoot || Date.now() - bootedAt < 1500
 
+    if (event.current?.type === "catalog.updated" && event.current.metadata?.providerConfigurationUpdated === true) {
+      // Host provider configuration applies to all directories on this source.
+      void refreshProviders()
+      return
+    }
+
+    if (event.current?.type === "catalog.updated" && event.current.metadata?.configUpdated === true) {
+      if (!key || directory === "global") return
+      const windows = key[1] === ":" || key.startsWith("//")
+      const source = windows ? key.toLowerCase() : key
+      const prefix = source.endsWith("/") ? source : `${source}/`
+      for (const directory of Object.keys(children.children)) {
+        const target = windows ? directory.toLowerCase() : directory
+        if (target !== source && !target.startsWith(prefix)) continue
+        void queryClient.invalidateQueries({ ...queryOptionsApi.agents(directoryKey(directory)), exact: true })
+      }
+      return
+    }
+
+    if (event.current?.type === "session.next.renamed") {
+      const renamed = event.current
+      const source = renamed.location
+      const current = lifetime.capture()
+      if (!current() || !source || directory === "global" || directoryKey(source.directory) !== key) return
+      if (!session.applyV2(renamed)) return
+      const fanout = () => {
+        if (!current()) return
+        const info = session.get(renamed.data.sessionID)
+        if (!info || directoryKey(info.directory) !== key || info.workspaceID !== source.workspaceID) return
+        indexSession(info)
+        homeSessions.apply({ type: "session.updated", properties: { sessionID: info.id, info } })
+      }
+      if (session.get(renamed.data.sessionID)) fanout()
+      else
+        void session
+          .resolve(renamed.data.sessionID)
+          .then(fanout)
+          .catch(() => {})
+      return
+    }
+
     if (event.current) session.applyV2(event.current)
     session.apply(event)
+    permissionRetirement.observe(event)
+    questionRetirement.observe(event)
     if (event.type === "session.created" || event.type === "session.updated" || event.type === "session.deleted") {
       homeSessions.apply(event)
     }
     homeSessions.refresh(event.type)
 
     if (directory === "global") {
-      if (eventType === "server.connected" && !activeSessionsQuery.isFetching) void activeSessionsQuery.refetch()
+      if (eventType === "server.connected") {
+        // The live stream has no replay for configuration changes. On reconnect,
+        // retire active catalog reads that could still hold a pre-disconnect snapshot.
+        if (hasConnected) {
+          void refreshProviders()
+          session.resumeAfterReconnect()
+        }
+        hasConnected = true
+        if (!activeSessionsQuery.isFetching) void activeSessionsQuery.refetch()
+      }
       applyGlobalEvent({
         event,
         project: globalStore.project,
@@ -630,6 +810,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     const existing = children.children[key]
     if (!existing) return
     children.mark(key)
+    if (eventType === "server.instance.disposed" && children.active(key))
+      void queryClient.invalidateQueries({ ...queryOptionsApi.agents(key), exact: true })
     if (
       event.current?.type === "session.moved" ||
       event.current?.type === "session.archived" ||
@@ -708,16 +890,14 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       bootstrap.refetch()
       // Invalidate all provider queries so newly configured custom providers
       // appear immediately in the available provider list across all directories.
-      queryClient.invalidateQueries({ queryKey: [serverSDK.scope, null, "providers"] })
-      queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey[0] === serverSDK.scope && query.queryKey[2] === "providers",
-      })
+      void refreshProviders()
     },
   }))
 
   return {
     data: globalStore,
     set,
+    captureRequestLifetime: lifetime.capture,
     get ready() {
       return globalStore.ready
     },
@@ -728,13 +908,26 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     peek: children.peek,
     disableMcp: children.disableMcp,
     queryOptions: queryOptionsApi,
+    directoryAccess,
+    // Provider consumers must observe/refetch the cache owned by this sync root.
+    queryClient,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
     project: projectApi,
     session,
+    question: {
+      check: (sessionID: string) => questionRetirement.refresh(sessionID, { fresh: true, notifyOnError: false }),
+      retire: questionRetirement.retire,
+    },
     homeSessions,
     mcp: {
-      toggle: async (directory: string, name: string) => {
+      refresh: async (directory: string) => {
+        const key = directoryKey(directory)
+        const status = await queryClient.fetchQuery({ ...queryOptionsApi.mcp(key), staleTime: 0, retry: false })
+        void queryClient.refetchQueries(queryOptionsApi.mcpResources(key))
+        return status
+      },
+      toggle: async (directory: string, name: string, refresh = true) => {
         const key = directoryKey(directory)
         const sdk = sdkFor(key)
         const status = children.child(key, { bootstrap: false })[0].mcp[name]?.status
@@ -758,18 +951,20 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
           authenticate: async () => {
             await sdk.mcp.auth.authenticate({ name })
           },
-          refresh: async () => {
-            await queryClient.refetchQueries(queryOptionsApi.mcp(key))
-            await queryClient.refetchQueries(queryOptionsApi.mcpResources(key))
-          },
+          refresh: refresh
+            ? async () => {
+                await queryClient.refetchQueries(queryOptionsApi.mcp(key))
+                await queryClient.refetchQueries(queryOptionsApi.mcpResources(key))
+              }
+            : undefined,
         })
       },
     },
   }
 }
 
-export function createServerSyncContext(serverSDK: ServerSDK) {
-  const inner = createServerSyncContextInner(serverSDK)
+export function createServerSyncContext(serverSDK: ServerSDK, homeSessionQueryClient?: QueryClient) {
+  const inner = createServerSyncContextInner(serverSDK, homeSessionQueryClient)
   return Object.assign(inner, {
     ensureDirSyncContext: createRefCountMap(
       (dir) => createDirSyncContext(dir, inner, serverSDK),

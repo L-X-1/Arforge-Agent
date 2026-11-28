@@ -9,8 +9,10 @@ import { TooltipV2 } from "@arforge-ai/ui/v2/tooltip-v2"
 import { useLanguage } from "@/context/language"
 import { ServerConnection } from "@/context/server"
 import { SessionTabAvatarView } from "@/pages/layout/session-tab-avatar"
+import { navigationSessionKey } from "@/pages/layout/workspace-shell-state"
 import { sessionTitle } from "@/utils/session-title"
 import { shouldOpenSessionInBackground } from "../home-session-open"
+import { SessionNavigationMenu } from "./session-navigation"
 import {
   HomeSessionStatusController,
   homeSessionSearchKey,
@@ -21,6 +23,13 @@ import {
 
 const HOME_SECTION_LABEL = "text-[13px] text-v2-text-text-base [font-weight:530]"
 const HOME_SESSION_SEARCH_RESULTS_ID = "home-session-search-results"
+
+export function sessionRecordsByKey(server: ServerConnection.Key, records: HomeSessionRecord[]) {
+  return new Map(records.map((record) => [
+    navigationSessionKey({ server, directory: record.session.directory, sessionID: record.session.id }),
+    record,
+  ]))
+}
 
 // Middle-click or Cmd+click on macOS (Ctrl+click elsewhere) opens a session
 // tab in the background without navigating, matching browser conventions.
@@ -39,6 +48,8 @@ export type HomeSessionsViewProps = {
   language: ReturnType<typeof useLanguage>
   groups: Accessor<HomeSessionGroup[]>
   loading: Accessor<boolean>
+  error?: Accessor<unknown>
+  onRetry?: () => void
   showProjectName: Accessor<boolean>
   server: Accessor<ServerConnection.Key>
   canCreateSession: Accessor<boolean>
@@ -63,6 +74,7 @@ export type HomeSessionsViewProps = {
   onSetSearchInput: (element: HTMLInputElement) => void
   onSetSearchList: (element: HTMLDivElement) => void
   onSearchFocus: () => void
+  onSearchBlur: () => void
   onSearchInput: (value: string) => void
   onSearchClose: () => void
   onSearchMove: (delta: number) => void
@@ -72,6 +84,8 @@ export type HomeSessionsViewProps = {
 }
 
 export function HomeSessionsView(props: HomeSessionsViewProps) {
+  const groupsByID = createMemo(() => new Map(props.groups().map((group) => [group.id, group])))
+
   return (
     <section
       ref={props.onSetHoverTarget}
@@ -109,41 +123,68 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
       </div>
       <div class="-mr-3 min-h-[calc(100cqh-64px)] lg:min-h-[calc(100cqh-72px)]">
         <Show
-          when={!props.loading()}
+          when={!props.error?.()}
           fallback={
-            <div class="pt-3">
-              <HomeSessionSkeleton label={props.language.t("common.loading")} />
-            </div>
+            <Show when={!props.searchOpen()}>
+              <div class="workspace-sidebar__notice" role="alert">
+                <span>{props.language.t("common.requestFailed")}</span>
+                <button type="button" onClick={props.onRetry}>
+                  {props.language.t("common.retry")}
+                </button>
+              </div>
+            </Show>
           }
         >
           <Show
-            when={props.groups().length > 0}
+            when={!props.loading()}
             fallback={
-              <HomeSessionsEmpty
-                onNewSession={props.canCreateSession() ? props.onCreateSession : undefined}
-                language={props.language}
-              />
+              <div class="pt-3">
+                <HomeSessionSkeleton label={props.language.t("common.loading")} />
+              </div>
             }
           >
-            <div ref={props.onSetContent} class="flex flex-col pt-3 pr-3 pb-16">
-              <For each={props.groups()}>
-                {(group, index) => (
-                  <>
-                    <HomeSessionGroupHeader
-                      title={group.title}
-                      titleOpacity={props.titleOpacity(group.id)}
-                      onSetRef={(element) => props.onSetHeader(group.id, element)}
-                      elevated={index() === 0}
-                    />
-                    <div
-                      class={`flex min-w-0 flex-col gap-1 pt-5 ${index() === props.groups().length - 1 ? "" : "mb-8"}`}
-                    >
-                      <For each={group.sessions}>{(record) => <HomeSessionRow {...props} record={record} />}</For>
-                    </div>
-                  </>
-                )}
-              </For>
-            </div>
+            <Show
+              when={props.groups().length > 0}
+              fallback={
+                <HomeSessionsEmpty
+                  onNewSession={props.canCreateSession() ? props.onCreateSession : undefined}
+                  language={props.language}
+                />
+              }
+            >
+              <div ref={props.onSetContent} class="flex flex-col pt-3 pr-3 pb-16">
+                <For each={Array.from(groupsByID().keys())}>
+                  {(id, index) => (
+                    <Show when={groupsByID().get(id)}>
+                      {(group) => {
+                        const records = createMemo(() => sessionRecordsByKey(props.server(), group().sessions))
+                        return (
+                          <>
+                            <HomeSessionGroupHeader
+                              title={group().title}
+                              titleOpacity={props.titleOpacity(id)}
+                              onSetRef={(element) => props.onSetHeader(id, element)}
+                              elevated={index() === 0}
+                            />
+                            <div
+                              class={`flex min-w-0 flex-col gap-1 pt-5 ${index() === groupsByID().size - 1 ? "" : "mb-8"}`}
+                            >
+                              <For each={Array.from(records().keys())}>
+                                {(key) => (
+                                  <Show when={records().get(key)}>
+                                    {(record) => <HomeSessionRow {...props} record={record()} />}
+                                  </Show>
+                                )}
+                              </For>
+                            </div>
+                          </>
+                        )
+                      }}
+                    </Show>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Show>
         </Show>
       </div>
@@ -206,72 +247,31 @@ function HomeSessionLeading(props: {
 }
 
 function HomeSessionSearch(props: HomeSessionsViewProps) {
+  let input: HTMLInputElement | undefined
+  const resultsByKey = createMemo(() => sessionRecordsByKey(props.server(), props.searchResults()))
+
   return (
     <div class="w-full">
-      <div ref={props.onSetSearchRoot} data-component="home-session-search" class="relative z-30 w-full">
-        <Show when={props.searchOpen()}>
-          <div
-            data-component="home-session-search-panel"
-            data-arforge-material="floating"
-            class={`
-              absolute flex flex-col overflow-hidden rounded-[12px]
-              border border-v2-border-border-muted bg-transparent
-              shadow-[inset_0_1px_0_var(--arforge-highlight),var(--v2-elevation-floating)]
-            `}
-            style={{ top: "-6px", left: "-6px", width: "calc(100% + 12px)" }}
-          >
-            <div class="flex flex-col pt-9">
-              <div id={HOME_SESSION_SEARCH_RESULTS_ID} role="listbox" class="flex flex-col gap-4 pt-4">
-                <Show
-                  when={!props.searchLoading()}
-                  fallback={
-                    <div class="flex items-center justify-center px-4 py-3 text-v2-text-text-muted [font-weight:440]">
-                      <Spinner class="size-4" />
-                    </div>
-                  }
-                >
-                  <Show
-                    when={props.searchResults().length > 0}
-                    fallback={
-                      <p
-                        class={`
-                          my-1.5 px-4 pb-2 text-[13px] leading-4 tracking-[-0.04px]
-                          text-v2-text-text-muted [font-weight:440]
-                        `}
-                      >
-                        {props.searchNoResultsLabel()}
-                      </p>
-                    }
-                  >
-                    <div class="flex flex-col">
-                      <p
-                        class={`
-                          my-1.5 pl-[18px] pr-6 text-[13px] leading-4 tracking-[-0.04px]
-                          text-v2-text-text-muted [font-weight:440]
-                        `}
-                      >
-                        {props.language.t("home.sessions.search.sessions")}
-                      </p>
-                      <ScrollView class="max-h-80" viewportRef={props.onSetSearchList}>
-                        <div class="flex flex-col gap-px pb-2">
-                          <For each={props.searchResults()}>
-                            {(record) => (
-                              <HomeSessionSearchResultRow
-                                {...props}
-                                record={record}
-                                selected={props.searchActive() === homeSessionSearchKey(record)}
-                              />
-                            )}
-                          </For>
-                        </div>
-                      </ScrollView>
-                    </div>
-                  </Show>
-                </Show>
-              </div>
-            </div>
-          </div>
-        </Show>
+      <div
+        ref={props.onSetSearchRoot}
+        data-component="home-session-search"
+        class="relative z-30 w-full"
+        onFocusOut={(event) => {
+          const next = event.relatedTarget
+          if (!(next instanceof Node) || event.currentTarget.contains(next)) return
+          // A click on an unfocusable part of the panel can focus the surrounding scroll viewport.
+          if (!next.contains(event.currentTarget)) props.onSearchBlur()
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+          const fromInput = event.target === input
+          if (!fromInput && !props.searchOpen()) return
+          event.preventDefault()
+          props.onSearchClose()
+          if (fromInput) input?.blur()
+          else input?.focus()
+        }}
+      >
         <label
           data-arforge-material="floating"
           class={`
@@ -284,7 +284,10 @@ function HomeSessionSearch(props: HomeSessionsViewProps) {
         >
           <IconV2 name="magnifying-glass" />
           <input
-            ref={props.onSetSearchInput}
+            ref={(element) => {
+              input = element
+              props.onSetSearchInput(element)
+            }}
             class={`
               relative z-20 min-w-0 flex-1 border-0 bg-transparent outline-0
               text-v2-text-text-base [font-weight:440] placeholder:text-v2-text-text-faint
@@ -294,22 +297,18 @@ function HomeSessionSearch(props: HomeSessionsViewProps) {
             aria-label={props.searchPlaceholder()}
             aria-expanded={props.searchOpen()}
             aria-controls={HOME_SESSION_SEARCH_RESULTS_ID}
+            role="combobox"
             aria-autocomplete="list"
             aria-activedescendant={
-              props.searchActive() && props.searchOpen()
+              props.searchActive() && props.searchOpen() && !props.searchLoading()
                 ? `home-session-search-option-${props.searchActive()}`
                 : undefined
             }
             onFocus={props.onSearchFocus}
             onInput={(event) => props.onSearchInput(event.currentTarget.value)}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault()
-                props.onSearchClose()
-                event.currentTarget.blur()
-                return
-              }
-              if (!props.searchOpen() || props.searchResults().length === 0) return
+              if (event.isComposing || event.keyCode === 229) return
+              if (!props.searchOpen() || props.searchLoading() || props.searchResults().length === 0) return
               if (event.altKey || event.metaKey) return
               if (event.key === "ArrowDown") {
                 event.preventDefault()
@@ -334,7 +333,7 @@ function HomeSessionSearch(props: HomeSessionsViewProps) {
               size="small"
               class="relative z-20 shrink-0"
               icon={<IconV2 name="close" size="large" class="text-v2-icon-icon-muted" />}
-              aria-label={props.searchPlaceholder()}
+              aria-label={props.language.t("home.archived.search.clear")}
               onClick={() => {
                 props.onSearchClose()
                 props.onSearchFocus()
@@ -342,6 +341,89 @@ function HomeSessionSearch(props: HomeSessionsViewProps) {
             />
           </Show>
         </label>
+        <Show when={props.searchOpen()}>
+          <div
+            data-component="home-session-search-panel"
+            data-arforge-material="floating"
+            class={`
+              absolute flex flex-col overflow-hidden rounded-[12px]
+              border border-v2-border-border-muted
+              shadow-[inset_0_1px_0_var(--arforge-highlight),var(--v2-elevation-floating)]
+            `}
+            style={{ top: "-6px", left: "-6px", width: "calc(100% + 12px)" }}
+          >
+            <div class="flex flex-col pt-9">
+              <Show when={props.error?.() && !props.searchLoading()}>
+                <div class="workspace-sidebar__notice" role="alert">
+                  <span>{props.language.t("common.requestFailed")}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      input?.focus()
+                      props.onRetry?.()
+                    }}
+                  >
+                    {props.language.t("common.retry")}
+                  </button>
+                </div>
+              </Show>
+              <div id={HOME_SESSION_SEARCH_RESULTS_ID} role="listbox" class="flex flex-col gap-4 pt-4">
+                <Show
+                  when={!props.searchLoading()}
+                  fallback={
+                    <div class="flex items-center justify-center px-4 py-3 text-v2-text-text-muted [font-weight:440]">
+                      <Spinner class="size-4" />
+                    </div>
+                  }
+                >
+                  <Show
+                    when={props.searchResults().length > 0}
+                    fallback={
+                      <Show when={!props.error?.()}>
+                        <p
+                          class={`
+                            my-1.5 px-4 pb-2 text-[13px] leading-4 tracking-[-0.04px]
+                            text-v2-text-text-muted [font-weight:440]
+                          `}
+                        >
+                          {props.searchNoResultsLabel()}
+                        </p>
+                      </Show>
+                    }
+                  >
+                    <div class="flex flex-col">
+                      <p
+                        class={`
+                          my-1.5 pl-[18px] pr-6 text-[13px] leading-4 tracking-[-0.04px]
+                          text-v2-text-text-muted [font-weight:440]
+                        `}
+                      >
+                        {props.language.t("home.sessions.search.sessions")}
+                      </p>
+                      <ScrollView class="max-h-80" viewportRef={props.onSetSearchList}>
+                        <div class="flex flex-col gap-px pb-2">
+                          <For each={Array.from(resultsByKey().keys())}>
+                            {(key) => (
+                              <Show when={resultsByKey().get(key)}>
+                                {(record) => (
+                                  <HomeSessionSearchResultRow
+                                    {...props}
+                                    record={record()}
+                                    selected={props.searchActive() === homeSessionSearchKey(record())}
+                                  />
+                                )}
+                              </Show>
+                            )}
+                          </For>
+                        </div>
+                      </ScrollView>
+                    </div>
+                  </Show>
+                </Show>
+              </div>
+            </div>
+          </div>
+        </Show>
       </div>
     </div>
   )
@@ -431,12 +513,18 @@ function HomeSessionGroupHeader(props: {
   )
 }
 
-function HomeSessionRow(props: HomeSessionsViewProps & { record: HomeSessionRecord }) {
+export function HomeSessionRow(
+  props: Pick<
+    HomeSessionsViewProps,
+    "language" | "showProjectName" | "server" | "isOpenTab" | "onOpenSession" | "onArchiveSession"
+  > & { record: HomeSessionRecord },
+) {
   const title = createMemo(() => sessionTitle(props.record.session.title) || props.record.session.id)
   const showProjectName = () => props.showProjectName() && props.record.projectName
 
   return (
     <div
+      data-component="home-session-item"
       class="group/session relative flex h-11 min-w-0 items-center rounded-[12px]"
       classList={{ group: !!showProjectName() }}
     >
@@ -504,6 +592,11 @@ function HomeSessionRow(props: HomeSessionsViewProps & { record: HomeSessionReco
             }}
           />
         </TooltipV2>
+        <SessionNavigationMenu
+          server={props.server()}
+          session={props.record.session}
+          onArchive={() => props.onArchiveSession(props.record.session)}
+        />
       </div>
     </div>
   )

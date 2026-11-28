@@ -57,6 +57,14 @@ function signatureFromEvent(event: KeyboardEvent) {
   return signature(normalizeKey(event.key), event.ctrlKey, event.metaKey, event.shiftKey, event.altKey)
 }
 
+export function isShiftedComma(event: KeyboardEvent) {
+  return event.shiftKey && event.code === "Comma" && event.key === "<"
+}
+
+function physicalKey(event: KeyboardEvent) {
+  return event.code || event.key
+}
+
 function isAllowedEditableKeybind(id: string | undefined) {
   if (!id) return false
   return EDITABLE_KEYBIND_IDS.has(actionId(id))
@@ -168,7 +176,7 @@ export function matchKeybind(keybinds: Keybind[], event: KeyboardEvent): boolean
   const eventKey = normalizeKey(event.key)
 
   for (const kb of keybinds) {
-    const keyMatch = kb.key === eventKey
+    const keyMatch = kb.key === eventKey || (kb.key === "comma" && isShiftedComma(event))
     const ctrlMatch = kb.ctrl === (event.ctrlKey || false)
     const metaMatch = kb.meta === (event.metaKey || false)
     const shiftMatch = kb.shift === (event.shiftKey || false)
@@ -378,6 +386,7 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
 
     const run = (id: string, source?: CommandSource) => {
       const option = optionMap().get(id)
+      if (option?.disabled) return
       option?.onSelect?.(source)
     }
 
@@ -385,17 +394,36 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
       run(PALETTE_ID, "palette")
     }
 
+    // The settings recorder can close while its final key is still held.
+    const recordedKeys = new Set<string>()
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      const key = physicalKey(event)
+      if (!event.repeat) recordedKeys.delete(key)
+      else if (recordedKeys.has(key)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (suspended() || dialog.active) return
 
       const sig = signatureFromEvent(event)
-      const isPalette = palette().has(sig)
-      const option = resolveKeybindOption(keymap().get(sig), event)
+      let isPalette = palette().has(sig)
+      let option = resolveKeybindOption(keymap().get(sig), event)
+      if (!isPalette && !option && isShiftedComma(event)) {
+        // A saved binding to the logical "<" key still takes precedence.
+        const comma = signature("comma", event.ctrlKey, event.metaKey, event.shiftKey, event.altKey)
+        isPalette = palette().has(comma)
+        option = resolveKeybindOption(keymap().get(comma), event)
+      }
       const modified = event.ctrlKey || event.metaKey || event.altKey
       const isTab = event.key === "Tab"
 
-      if (isEditableTarget(event.target) && !isPalette && !isAllowedEditableKeybind(option?.id) && !modified && !isTab)
-        return
+      if (!modified && isEditableTarget(event.target)) {
+        // A printable palette binding must leave ordinary typing in the editor intact.
+        if (isPalette && [...event.key].length === 1) return
+        if (!isPalette && !isTab && !isAllowedEditableKeybind(option?.id)) return
+      }
 
       if (isPalette) {
         event.preventDefault()
@@ -412,6 +440,7 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
 
     onMount(() => {
       makeEventListener(document, "keydown", handleKeyDown, { capture: true })
+      makeEventListener(document, "keyup", (event) => recordedKeys.delete(physicalKey(event)), { capture: true })
     })
 
     function register(cb: () => CommandOption[]): void
@@ -452,6 +481,9 @@ export const { use: useCommand, provider: CommandProvider } = createSimpleContex
         return config ? formatKeybindParts(config, language.t) : []
       },
       show: showPalette,
+      ignoreRecordedKeyUntilRelease(event: KeyboardEvent) {
+        recordedKeys.add(physicalKey(event))
+      },
       keybinds(enabled: boolean) {
         setStore("suspendCount", (count) => Math.max(0, count + (enabled ? -1 : 1)))
       },

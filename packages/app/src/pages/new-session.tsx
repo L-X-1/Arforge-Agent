@@ -1,10 +1,11 @@
 import { Show, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
-import { useSearchParams } from "@solidjs/router"
+import { useNavigate, useSearchParams } from "@solidjs/router"
 import { Tooltip } from "@arforge-ai/ui/tooltip"
 import { useDialog } from "@arforge-ai/ui/context/dialog"
 import { Icon as IconV2 } from "@arforge-ai/ui/v2/icon"
+import { IconButtonV2 } from "@arforge-ai/ui/v2/icon-button-v2"
 import { TooltipV2 } from "@arforge-ai/ui/v2/tooltip-v2"
 import { NewSessionDesignView } from "@/components/session"
 import { PromptInputV2Composer, usePromptInputV2Controller } from "@/components/prompt-input-v2"
@@ -31,10 +32,14 @@ import { useTitlebarRightMount } from "@/components/titlebar"
 import { useCommand } from "@/context/command"
 import { useProviders } from "@/hooks/use-providers"
 import { useSettingsCommand } from "@/components/settings-dialog"
+import { useTabs } from "@/context/tabs"
 import { Persist, persisted } from "@/utils/persist"
 import createPresence from "solid-presence"
 import { useLocal } from "@/context/local"
 import { createPromptModelSelection } from "@/pages/session/composer/prompt-model-selection"
+import { NewSessionPromptGuide } from "@/components/onboarding/home-first-run-guide"
+import { useOnboarding } from "@/context/onboarding"
+import { homeCopy } from "@/pages/home/home-copy"
 
 const workspaceBarEnabled = import.meta.env.VITE_ARFORGE_CHANNEL !== "prod"
 const providerTipDismissalDuration = 30 * 24 * 60 * 60 * 1000
@@ -46,6 +51,11 @@ const providerTipExitDuration = 250
  * timeline. Submitting promotes the draft into a real session (see prompt-input/submit).
  */
 export default function NewSessionPage() {
+  return <NewSessionCompose />
+}
+
+/** Requires the existing draft route's SDK, directory, file, prompt and comments providers. */
+export function NewSessionCompose(props: { placement?: "home" }) {
   const prompt = usePrompt()
   const sdk = useSDK()
   const sync = useSync()
@@ -55,6 +65,8 @@ export default function NewSessionPage() {
   const settings = useSettings()
   const dialog = useDialog()
   const command = useCommand()
+  const tabs = useTabs()
+  const navigate = useNavigate()
   const providers = useProviders(() => sdk().directory)
   const openProviders = () => {
     void import("@/components/dialog-connect-provider").then(({ DialogConnectProvider }) => {
@@ -66,6 +78,7 @@ export default function NewSessionPage() {
   const [searchParams, setSearchParams] = useSearchParams<{ draftId?: string; prompt?: string }>()
   const local = useLocal()
   const model = createPromptModelSelection({ agent: local.agent.current })
+  const onboarding = useOnboarding()
 
   useComposerCommands({ model })
 
@@ -112,6 +125,27 @@ export default function NewSessionPage() {
     onDone: promptInputV2Controller.restoreFocus,
   })
 
+  const closeDraft = () => {
+    const draftID = searchParams.draftId
+    if (!draftID) {
+      navigate("/")
+      return
+    }
+    const index = tabs.store.findIndex((tab) => tab.type === "draft" && tab.draftID === draftID)
+    if (index !== -1) {
+      tabs.closeTab(index)
+      return
+    }
+    navigate("/")
+  }
+
+  const closeDraftLabel = createMemo(() => {
+    const locale = language.locale()
+    if (locale === "zh") return "关闭会话"
+    if (locale === "zht") return "關閉會話"
+    return "Close session"
+  })
+
   command.register("new-session", () => [
     {
       id: "command.palette",
@@ -152,9 +186,79 @@ export default function NewSessionPage() {
     (promise) => promise.then(() => true),
   )
 
+  // The home surface shares the real composer and its controllers. The draft
+  // route continues to own persistence, source selection and session promotion.
+  if (props.placement === "home") {
+    const selectWorkspace = (value: string) => {
+      if (value === "create") {
+        setStore("worktree", value)
+        return
+      }
+      const directory = value === "main" ? projectRoot() : value
+      setStore("worktree", undefined)
+      if (searchParams.draftId) tabs.updateDraft(searchParams.draftId, { directory })
+    }
+    return (
+      <section data-component="home-compose" class="flex min-w-0 flex-col gap-6">
+        {suspendUntilPromptReady()}
+        <div class="flex min-h-7 min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-v2-text-text-muted">
+          <Show when={projectController.empty()}>
+            <PromptProjectAddButton controller={projectController} />
+          </Show>
+          <Show when={projectController.selected()}>
+            <PromptProjectSelector controller={projectController} placement="bottom" />
+            <Show
+              when={showWorkspaceBar()}
+              fallback={<PromptGitStatus branch={selectedBranch()} noGit={sync().project?.vcs !== "git"} />}
+            >
+              <PromptWorkspaceSelector
+                value={newSessionWorktree()}
+                projectRoot={projectRoot()}
+                workspaces={sync().project?.sandboxes ?? []}
+                branch={selectedBranch()}
+                onChange={selectWorkspace}
+                onDone={promptInputV2Controller.restoreFocus}
+              />
+            </Show>
+          </Show>
+        </div>
+        <h1 class="home-launchpad__title">{homeCopy(language.locale(), language.t("session.new.title")).start}</h1>
+        <PromptInputV2Composer controller={promptInputV2Controller} borderUnderlay />
+        <NewSessionPromptGuide
+          onUseExample={(text) => {
+            prompt.set([{ type: "text", content: text, start: 0, end: text.length }], text.length)
+            onboarding.dismiss()
+            promptInputV2Controller.restoreFocus()
+          }}
+        />
+        <div class="relative min-h-6">
+          <ProviderTip
+            inline
+            ready={() => serverSync().child(sdk().directory)[0].provider_ready}
+            connected={() => providers.paid().length > 0}
+            openProviders={openProviders}
+          />
+        </div>
+      </section>
+    )
+  }
+
   return (
-    <div class="relative size-full overflow-hidden flex flex-col">
+    <div class="relative size-full overflow-hidden flex flex-col bg-v2-background-bg-deep">
       {suspendUntilPromptReady()}
+      <div class="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 items-center justify-end">
+        <TooltipV2 placement="bottom" value={closeDraftLabel()}>
+          <IconButtonV2
+            type="button"
+            variant="ghost-muted"
+            size="large"
+            class="pointer-events-auto mr-2 shrink-0"
+            icon={<IconV2 name="xmark-small" />}
+            onClick={closeDraft}
+            aria-label={closeDraftLabel()}
+          />
+        </TooltipV2>
+      </div>
       <Show when={rightMount()}>
         {(mount) => (
           <Portal mount={mount()}>
@@ -168,11 +272,18 @@ export default function NewSessionPage() {
       </Show>
       <div class="flex-1 min-h-0 flex flex-col gap-2">
         <div class="@container relative flex flex-col min-h-0 h-full flex-1">
-          <div class="flex-1 min-h-0 overflow-hidden">
+          <div class="flex-1 min-h-0 overflow-hidden bg-v2-background-bg-deep">
             <NewSessionDesignView>
               <div class={NEW_SESSION_CONTENT_WIDTH}>
                 <div class="flex flex-col gap-8">
                   <PromptInputV2Composer controller={promptInputV2Controller} borderUnderlay />
+                  <NewSessionPromptGuide
+                    onUseExample={(text) => {
+                      prompt.set([{ type: "text", content: text, start: 0, end: text.length }], text.length)
+                      onboarding.dismiss()
+                      promptInputV2Controller.restoreFocus()
+                    }}
+                  />
                   <Show when={projectController.empty()}>
                     <PromptProjectAddButton controller={projectController} />
                   </Show>
@@ -217,7 +328,12 @@ export default function NewSessionPage() {
   )
 }
 
-function ProviderTip(props: { ready: () => boolean; connected: () => boolean; openProviders: () => void }) {
+function ProviderTip(props: {
+  inline?: boolean
+  ready: () => boolean
+  connected: () => boolean
+  openProviders: () => void
+}) {
   const language = useLanguage()
   const [persistedState, setPersistedState, , persistedReady] = persisted(
     Persist.global("new-session.provider-tip"),
@@ -243,7 +359,10 @@ function ProviderTip(props: { ready: () => boolean; connected: () => boolean; op
 
   return (
     <Show when={presence.present()}>
-      <div class="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-10">
+      <div
+        class="pointer-events-none flex justify-center"
+        classList={{ "absolute inset-x-0 bottom-4 px-10": !props.inline, "px-4": !!props.inline }}
+      >
         <div
           ref={setRef}
           data-component="provider-tip"
@@ -258,7 +377,7 @@ function ProviderTip(props: { ready: () => boolean; connected: () => boolean; op
             class="flex h-6 min-w-0 items-center rounded-[4px] pl-1.5 text-[13px] leading-none tracking-[-0.04px] text-v2-text-text-faint transition-[background-color,color] duration-150 ease-in-out hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-muted focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-muted focus-visible:outline-none"
             onClick={props.openProviders}
           >
-            <span class="truncate">{language.t("home.providerTip")}</span>
+            <span class="truncate">{language.t("command.provider.connect")}</span>
             <span class="flex size-6 shrink-0 items-center justify-center" aria-hidden="true">
               <IconV2 name="chevron-down" size="small" class="-rotate-90" />
             </span>

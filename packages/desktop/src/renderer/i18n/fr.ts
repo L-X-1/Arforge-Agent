@@ -8,6 +8,8 @@ export const dict = {
   "desktop.dialog.chooseFile": "Choisir un fichier",
   "desktop.dialog.saveFile": "Enregistrer le fichier",
 
+  "desktop.openApp.notFound": "Impossible de trouver l’application « {{app}} ».",
+
   "desktop.updater.checkFailed.title": "Échec de la vérification des mises à jour",
   "desktop.updater.checkFailed.message": "Impossible de vérifier les mises à jour",
   "desktop.updater.none.title": "Aucune mise à jour disponible",

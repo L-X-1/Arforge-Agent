@@ -83,6 +83,8 @@ export const LegacyContent = Schema.Struct({
   ),
   encoding: Schema.optional(Schema.Literal("base64")),
   mimeType: Schema.optional(Schema.String),
+  bom: Schema.optional(Schema.Boolean),
+  missing: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "FileContent" })
 
 export const LegacyStatus = Schema.Struct({

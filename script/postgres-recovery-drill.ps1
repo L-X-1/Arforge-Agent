@@ -13,7 +13,9 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot "postgres-backup-crypto.ps1")
 if ([string]::IsNullOrWhiteSpace($ReportDirectory)) {
-  $ReportDirectory = Join-Path $PSScriptRoot "..\artifacts\recovery-drills"
+  # Packaged runtimes do not have a repository artifacts directory. Default the
+  # drill report next to the backups; an explicit -ReportDirectory still wins.
+  $ReportDirectory = Join-Path ([IO.Path]::GetFullPath($BackupDirectory)) "recovery-drills"
 }
 
 function Get-DatabaseConnection([string]$Value) {
@@ -76,42 +78,54 @@ function Get-Sha256([string]$Path) {
   }
 }
 
-function Get-TableCounts([string]$Psql, [object]$Connection) {
-  $baseArguments = @(
+function Get-TableEvidence([string]$Psql, [object]$Connection) {
+  $arguments = @(
     "--host", $Connection.Host,
     "--port", "$($Connection.Port)",
     "--username", $Connection.Username,
     "--dbname", $Connection.Database,
     "--no-psqlrc",
+    "--quiet",
     "--tuples-only",
     "--no-align",
-    "--set", "ON_ERROR_STOP=1"
+    "--no-password",
+    "--set", "ON_ERROR_STOP=1",
+    "--file", (Join-Path $PSScriptRoot "postgres-recovery-table-evidence.sql")
   )
-  $tables = Invoke-PostgresTool $Psql $Connection ($baseArguments + @(
-    "--command",
-    "SELECT table_schema || '.' || table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') AND table_type='BASE TABLE' ORDER BY 1;"
-  ))
-
-  $counts = [ordered]@{}
-  foreach ($table in $tables) {
-    $name = "$table".Trim()
-    if ([string]::IsNullOrWhiteSpace($name)) {
-      continue
-    }
-    $parts = $name.Split(".", 2)
-    $schema = $parts[0].Replace('"', '""')
-    $relation = $parts[1].Replace('"', '""')
-    $count = Invoke-PostgresTool $Psql $Connection ($baseArguments + @(
-      "--command",
-      "SELECT count(*) FROM `"$schema`".`"$relation`";"
-    ))
-    $counts[$name] = [long]("$($count[0])".Trim())
+  try {
+    $output = Invoke-PostgresTool $Psql $Connection $arguments
+  } catch {
+    # Native errors can contain sensitive values from a custom type.
+    throw "Table content comparison failed. Check the database and read permissions."
   }
-  return $counts
+
+  $evidence = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+  $utf8 = [Text.UTF8Encoding]::new($false, $true)
+  try {
+    foreach ($line in $output) {
+      $entry = ConvertFrom-Json -InputObject $line
+      if ($entry.tableUtf8 -cnotmatch '^(?:[0-9a-f]{2})+$' -or $entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+          ($entry.rows -isnot [int] -and $entry.rows -isnot [long]) -or $entry.rows -lt 0) {
+        throw "Invalid comparison record."
+      }
+      $bytes = for ($i = 0; $i -lt $entry.tableUtf8.Length; $i += 2) {
+        [Convert]::ToByte($entry.tableUtf8.Substring($i, 2), 16)
+      }
+      $evidence.Add($utf8.GetString([byte[]]$bytes), $entry)
+    }
+  } catch {
+    throw "PostgreSQL returned invalid table comparison evidence."
+  }
+  return $evidence
 }
 
 $appUrl = if ([string]::IsNullOrWhiteSpace($DatabaseUrl)) {
-  [Environment]::GetEnvironmentVariable("ARFORGE_DB_URL", "User")
+  $processAppUrl = [Environment]::GetEnvironmentVariable("ARFORGE_DB_URL", "Process")
+  if ([string]::IsNullOrWhiteSpace($processAppUrl)) {
+    [Environment]::GetEnvironmentVariable("ARFORGE_DB_URL", "User")
+  } else {
+    $processAppUrl
+  }
 } else {
   $DatabaseUrl
 }
@@ -126,6 +140,16 @@ $app = Get-DatabaseConnection $appUrl
 $admin = Get-DatabaseConnection $adminUrl
 if ($admin.Username -eq $app.Username) {
   throw "The recovery drill requires a separate PostgreSQL maintenance role that can create and drop a temporary database."
+}
+if ($admin.Host -ne $app.Host -or $admin.Port -ne $app.Port) {
+  throw "The recovery drill requires the maintenance connection to use the same PostgreSQL host and port as the application connection."
+}
+$adminSource = [pscustomobject]@{
+  Host = $admin.Host
+  Port = $admin.Port
+  Database = $app.Database
+  Username = $admin.Username
+  Password = $admin.Password
 }
 
 $pgRestore = Join-Path $PostgresBin "pg_restore.exe"
@@ -183,16 +207,18 @@ try {
   }
   $null = Invoke-PostgresTool $pgRestore $app @("--list", $temporaryDump)
 
-  $drillName = "arforge_restore_drill_$((Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss'))_$PID"
-  $drill = [pscustomobject]@{
-    Host = $app.Host
-    Port = $app.Port
+  $runId = [Guid]::NewGuid().ToString('N').Substring(0, 16)
+  $drillName = "arforge_restore_drill_$runId"
+  $drillAdmin = [pscustomobject]@{
+    Host = $admin.Host
+    Port = $admin.Port
     Database = $drillName
-    Username = $app.Username
-    Password = $app.Password
+    Username = $admin.Username
+    Password = $admin.Password
   }
   $created = $false
   $started = Get-Date
+  $cleanupSucceeded = $false
 
   try {
     $null = Invoke-PostgresTool $createDb $admin @(
@@ -204,35 +230,60 @@ try {
     $drillName
   )
   $created = $true
-  $null = Invoke-PostgresTool $pgRestore $drill @(
-    "--host", $drill.Host,
-    "--port", "$($drill.Port)",
-    "--username", $drill.Username,
-    "--dbname", $drill.Database,
+  $null = Invoke-PostgresTool $pgRestore $drillAdmin @(
+    "--host", $drillAdmin.Host,
+    "--port", "$($drillAdmin.Port)",
+    "--username", $drillAdmin.Username,
+    "--dbname", $drillAdmin.Database,
     "--no-owner",
     "--no-privileges",
     "--exit-on-error",
     $temporaryDump
   )
 
-  $productionCounts = Get-TableCounts $psql $app
-  $restoredCounts = Get-TableCounts $psql $drill
-  $allTables = @($productionCounts.Keys + $restoredCounts.Keys | Sort-Object -Unique)
-  $mismatches = @(
-    $allTables | ForEach-Object {
-      $production = if ($productionCounts.Contains($_)) { $productionCounts[$_] } else { $null }
-      $restored = if ($restoredCounts.Contains($_)) { $restoredCounts[$_] } else { $null }
-      if ($production -ne $restored) {
-        [ordered]@{ table = $_; production = $production; restored = $restored }
+    $sourceEvidence = Get-TableEvidence $psql $adminSource
+    $restoredEvidence = Get-TableEvidence $psql $drillAdmin
+    $allTables = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $allTables.UnionWith([string[]]@($sourceEvidence.Keys))
+    $allTables.UnionWith([string[]]@($restoredEvidence.Keys))
+    $productionCounts = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+    $restoredCounts = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+    foreach ($table in $sourceEvidence.Keys) { $productionCounts.Add($table, $sourceEvidence[$table].rows) }
+    foreach ($table in $restoredEvidence.Keys) { $restoredCounts.Add($table, $restoredEvidence[$table].rows) }
+    $mismatches = @(foreach ($table in $allTables) {
+      $production = $sourceEvidence[$table]
+      $restored = $restoredEvidence[$table]
+      if ($null -eq $production -or $null -eq $restored -or
+          $production.rows -ne $restored.rows -or $production.sha256 -cne $restored.sha256) {
+        [ordered]@{ table = $table; production = $productionCounts[$table]; restored = $restoredCounts[$table] }
+      }
+    })
+  } finally {
+    # A passing report may only be published after the temporary database was
+    # successfully removed. Record the cleanup outcome instead of assuming it.
+    if ($created) {
+      try {
+        $null = Invoke-PostgresTool $dropDb $admin @(
+        "--host", $admin.Host,
+        "--port", "$($admin.Port)",
+        "--username", $admin.Username,
+        "--maintenance-db", $admin.Database,
+        "--if-exists",
+        "--force",
+        $drillName
+        )
+        $cleanupSucceeded = $true
+      } catch {
+        $cleanupSucceeded = $false
       }
     }
-  )
+  }
 
   $reportRoot = [IO.Path]::GetFullPath($ReportDirectory)
   New-Item -ItemType Directory -Path $reportRoot -Force | Out-Null
-  $reportPath = Join-Path $reportRoot "postgres-recovery-$((Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')).json"
+  $reportPath = Join-Path $reportRoot "postgres-recovery-$((Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss'))-$runId.json"
   $report = [ordered]@{
-    formatVersion = 1
+    formatVersion = 2
     product = "Arforge"
     startedAtUtc = $started.ToUniversalTime().ToString("o")
     completedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
@@ -249,28 +300,34 @@ try {
     tableCount = $allTables.Count
     productionRows = [long](($productionCounts.Values | Measure-Object -Sum).Sum)
     restoredRows = [long](($restoredCounts.Values | Measure-Object -Sum).Sum)
+    sourceTableCounts = $productionCounts
+    restoredTableCounts = $restoredCounts
+    rowContent = [ordered]@{
+      algorithm = "postgres-ordered-row-sha256-v1"
+      scope = "live-source"
+      comparedTables = $allTables.Count
+      differentTables = @($mismatches | ForEach-Object { $_.table })
+    }
     mismatchCount = $mismatches.Count
     mismatches = $mismatches
-    passed = $mismatches.Count -eq 0
+    temporaryDatabaseRemoved = $cleanupSucceeded
+    passed = ($mismatches.Count -eq 0 -and $cleanupSucceeded)
   }
-  $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $reportPath -Encoding utf8
+  $temporaryReport = Join-Path $reportRoot ".$runId.tmp"
+  try {
+    $json = $report | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText($temporaryReport, $json, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($temporaryReport, $reportPath)
+  } finally {
+    Remove-Item -LiteralPath $temporaryReport -Force -ErrorAction SilentlyContinue
+  }
   $report + [ordered]@{ report = $reportPath } | ConvertTo-Json -Depth 6
 
-  if ($mismatches.Count -ne 0) {
-    throw "Recovery drill found $($mismatches.Count) table count mismatch(es). See $reportPath."
+  if (-not $cleanupSucceeded) {
+    throw "Temporary recovery database cleanup failed; the drill report is not a passing result. See $reportPath."
   }
-  } finally {
-    if ($created) {
-      $null = Invoke-PostgresTool $dropDb $admin @(
-      "--host", $admin.Host,
-      "--port", "$($admin.Port)",
-      "--username", $admin.Username,
-      "--maintenance-db", $admin.Database,
-      "--if-exists",
-      "--force",
-      $drillName
-      )
-    }
+  if ($mismatches.Count -ne 0) {
+    throw "Recovery drill found $($mismatches.Count) table(s) with row differences. See $reportPath."
   }
 } finally {
   Remove-Item -LiteralPath $temporaryDump -Force -ErrorAction SilentlyContinue

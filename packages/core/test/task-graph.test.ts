@@ -71,6 +71,56 @@ const create = (title: string, blockedBy: TaskGraphV2.ID[] = []) =>
   )
 
 describe("TaskGraph", () => {
+  it.effect("preserves cancelled prerequisite chains in both terminal cleanup paths", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const tasks = yield* TaskGraphV2.Service
+      const first = yield* create("Cancelled upstream")
+      const second = yield* create("Cancelled immediate prerequisite", [first.id])
+      const successor = yield* create("Active successor", [second.id])
+      const finished = yield* create("Independent finished task")
+      const get = (taskID: TaskGraphV2.ID) => tasks.get({ sessionID, taskID })
+      const cancel = (taskID: TaskGraphV2.ID) => get(taskID).pipe(
+        Effect.flatMap((task) => tasks.cancel({ sessionID, taskID, expectedRevision: task.revision })),
+      )
+      const upstream = yield* cancel(first.id)
+      const terminal = yield* cancel(second.id)
+      const completed = yield* tasks.complete({ sessionID, taskID: finished.id, expectedRevision: finished.revision })
+      const conflict = yield* Effect.flip(tasks.clearConfirmed({
+        sessionID,
+        tasks: [upstream, terminal, completed].map(({ id, revision }) => ({ id, revision })),
+      }))
+      expect(conflict.protectedTaskIDs).toEqual([upstream.id, terminal.id])
+      expect((yield* get(completed.id)).status).toBe("completed")
+      expect(yield* tasks.clear({ sessionID, terminalOnly: true })).toBe(1)
+      expect((yield* get(second.id)).blockedBy).toEqual([first.id])
+      expect(yield* get(successor.id)).toMatchObject({ blockedBy: [second.id], unresolvedBlockers: 1, revision: successor.revision })
+      const changed = yield* tasks.update({ sessionID, taskID: successor.id, expectedRevision: successor.revision, blockedBy: [] })
+      expect(changed.unresolvedBlockers).toBe(0)
+      expect(yield* tasks.clear({ sessionID, terminalOnly: true })).toBe(2)
+      expect((yield* tasks.list({ sessionID })).items.map((task) => task.id)).toEqual([successor.id])
+    }),
+  )
+
+  it.effect("clears only confirmed terminal revisions and rolls back an invalid batch", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const tasks = yield* TaskGraphV2.Service
+      const task = yield* tasks.create({ sessionID, title: TaskGraphV2.Title.make("Confirmed terminal") })
+      const terminal = yield* tasks.cancel({ sessionID, taskID: task.id, expectedRevision: task.revision })
+      const other = yield* tasks.create({ sessionID, title: TaskGraphV2.Title.make("Unconfirmed task") })
+      const target = { id: terminal.id, revision: terminal.revision }
+      for (const invalid of [[target, target], [target, { id: other.id, revision: other.revision }]]) {
+        const conflict = yield* Effect.flip(tasks.clearConfirmed({ sessionID, tasks: invalid }))
+        expect(conflict._tag).toBe("TaskGraph.ClearConflictError")
+        expect((yield* tasks.list({ sessionID })).items.map(item => item.id)).toEqual([terminal.id, other.id])
+      }
+      yield* tasks.cancel({ sessionID, taskID: other.id, expectedRevision: other.revision })
+      expect(yield* tasks.clearConfirmed({ sessionID, tasks: [target] })).toBe(1)
+      expect((yield* tasks.list({ sessionID })).items.map(item => item.id)).toEqual([other.id])
+    }),
+  )
+
   it.effect("stores symmetric dependencies and rejects cycles atomically", () =>
     Effect.gen(function* () {
       yield* setup
@@ -93,7 +143,7 @@ describe("TaskGraph", () => {
         tasks.update({
           sessionID,
           taskID: first.id,
-          expectedRevision: first.revision,
+          expectedRevision: (yield* tasks.get({ sessionID, taskID: first.id })).revision,
           blockedBy: [third.id],
         }),
       )
@@ -122,7 +172,7 @@ describe("TaskGraph", () => {
       const firstClaimed = yield* tasks.claim({
         sessionID,
         taskID: first.id,
-        expectedRevision: first.revision,
+        expectedRevision: (yield* tasks.get({ sessionID, taskID: first.id })).revision,
         owner,
       })
       const ownership = yield* Effect.flip(
@@ -181,8 +231,12 @@ describe("TaskGraph", () => {
       )
       expect(stale).toMatchObject({ _tag: "TaskGraph.StaleRevisionError", actualRevision: updated.revision })
 
-      yield* tasks.delete({ sessionID, taskID: first.id, expectedRevision: first.revision })
-      expect((yield* tasks.get({ sessionID, taskID: second.id })).blockedBy).toEqual([])
+      const blocker = yield* tasks.get({ sessionID, taskID: first.id })
+      expect(blocker.revision).toBe(first.revision + 1)
+      yield* tasks.delete({ sessionID, taskID: first.id, expectedRevision: blocker.revision })
+      expect(yield* tasks.get({ sessionID, taskID: second.id })).toMatchObject({
+        blockedBy: [], revision: updated.revision + 1,
+      })
       expect(
         yield* db
           .select()
@@ -191,6 +245,38 @@ describe("TaskGraph", () => {
           .all()
           .pipe(Effect.orDie),
       ).toEqual([])
+    }),
+  )
+
+  it.effect("invalidates a stale edit of dependencies changed through the other task", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const tasks = yield* TaskGraphV2.Service
+      const edited = yield* create("edited")
+      const blocker = yield* create("blocker")
+      const localBlocker = yield* create("local blocker")
+      const unrelated = yield* create("unrelated")
+
+      const peer = yield* tasks.update({
+        sessionID, taskID: blocker.id, expectedRevision: blocker.revision, blocks: [edited.id],
+      })
+      const stale = yield* Effect.flip(tasks.update({
+        sessionID, taskID: edited.id, expectedRevision: edited.revision, blockedBy: [localBlocker.id],
+      }))
+      expect(stale).toMatchObject({ _tag: "TaskGraph.StaleRevisionError", actualRevision: edited.revision + 1 })
+
+      yield* tasks.update({ sessionID, taskID: blocker.id, expectedRevision: peer.revision, blocks: [edited.id] })
+      expect(yield* tasks.get({ sessionID, taskID: edited.id })).toMatchObject({
+        blockedBy: [blocker.id], revision: edited.revision + 1,
+      })
+      expect((yield* tasks.get({ sessionID, taskID: unrelated.id })).revision).toBe(unrelated.revision)
+
+      const latestBlocker = yield* tasks.get({ sessionID, taskID: blocker.id })
+      yield* tasks.complete({ sessionID, taskID: blocker.id, expectedRevision: latestBlocker.revision })
+      expect(yield* tasks.clear({ sessionID })).toBe(1)
+      expect(yield* tasks.get({ sessionID, taskID: edited.id })).toMatchObject({
+        blockedBy: [], revision: edited.revision + 2,
+      })
     }),
   )
 

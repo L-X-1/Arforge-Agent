@@ -8,6 +8,9 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_database(monkeypatch: pytest.MonkeyPatch, tmp_path):
     """Never let the unit suite touch an operator's configured data stores."""
+    product_env = tmp_path / "product.env"
+    product_env.touch()
+    monkeypatch.setenv("ARFORGE_ENV_FILE", str(product_env))
     monkeypatch.setenv("ARFORGE_DB_URL", "sqlite:///:memory:")
     monkeypatch.setenv("ARFORGE_MULTIAGENT_DB_URL", "sqlite:///:memory:")
     monkeypatch.setenv("ARFORGE_HOME", str(tmp_path / ".arforge"))

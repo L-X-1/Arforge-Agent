@@ -102,14 +102,12 @@ export function encodeFilePath(filepath: string): string {
 }
 
 export function createPathHelpers(scope: () => string) {
-  const normalize = (input: string) => {
-    const root = scope()
-
-    let path = unquoteGitPath(decodeFilePath(stripQueryAndHash(stripFileProtocol(input))))
-
+  const isWindows = (root: string) => /^[A-Za-z]:/.test(root) || root.startsWith("\\\\")
+  const relativePath = (input: string, root: string) => {
+    let path = input
     // Separator-agnostic prefix stripping for Cygwin/native Windows compatibility
     // Only case-insensitive on Windows (drive letter or UNC paths)
-    const windows = /^[A-Za-z]:/.test(root) || root.startsWith("\\\\")
+    const windows = isWindows(root)
     const canonRoot = windows ? root.replace(/\\/g, "/").toLowerCase() : root.replace(/\\/g, "/")
     const canonPath = windows ? path.replace(/\\/g, "/").toLowerCase() : path.replace(/\\/g, "/")
     if (
@@ -130,6 +128,13 @@ export function createPathHelpers(scope: () => string) {
     return path
   }
 
+  const normalize = (input: string) => {
+    const path = input.startsWith("file://")
+      ? decodeFilePath(stripQueryAndHash(stripFileProtocol(input)))
+      : unquoteGitPath(input)
+    return relativePath(path, scope())
+  }
+
   const tab = (input: string) => {
     const path = normalize(input)
     return `file://${encodeFilePath(path)}`
@@ -140,7 +145,11 @@ export function createPathHelpers(scope: () => string) {
     return normalize(tabValue)
   }
 
-  const normalizeDir = (input: string) => normalize(input).replace(/\/+$/, "")
+  const normalizeDir = (input: string) => {
+    const root = scope()
+    const relative = relativePath(input, root)
+    return (isWindows(root) ? relative.replaceAll("\\", "/") : relative).replace(/\/+$/, "")
+  }
 
   return {
     normalize,

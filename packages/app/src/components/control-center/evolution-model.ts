@@ -18,6 +18,39 @@ export function evolutionActions(
 
 export const evolutionActionRequiresReason = (action: EvolutionAction) => action !== "evaluate"
 
+export function evolutionLearningPatternID(sourceRef: string): string | number | undefined {
+  const prefix = "learning-pattern:"
+  if (!sourceRef.startsWith(prefix)) return
+  const id = sourceRef.slice(prefix.length)
+  if (id.startsWith("lpat_") && id.length > 5 && id.length <= 160 && id === id.trim()) return id
+  if (/^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))) return Number(id)
+}
+
+export function evolutionAuditState(
+  audit?: { readonly valid: boolean; readonly head_hash?: string },
+  timeline?: { readonly valid: boolean },
+): "verified" | "invalid" | "unknown" {
+  if (audit?.valid === false || timeline?.valid === false) return "invalid"
+  if (timeline?.valid) return "verified"
+  // Older servers return a literal "database" marker without checking the ledger.
+  if (audit?.valid && /^(?:genesis|[a-f0-9]{64})$/.test(audit.head_hash ?? "")) return "verified"
+  return "unknown"
+}
+
+export function evolutionAuditAction(action: string, metadata: Readonly<Record<string, unknown>>): string {
+  if (action === "proposal_created") return "candidate_created"
+  if (action === "evaluation_recorded") return "candidate_evaluated"
+  if (action !== "proposal_status_changed") return action
+  switch (metadata.to) {
+    case "eligible": return "candidate_approved"
+    case "rejected": return "candidate_rejected"
+    case "canary": return "canary_started"
+    case "promoted": return "candidate_promoted"
+    case "rolled_back": return "candidate_rolled_back"
+    default: return action
+  }
+}
+
 export function evolutionEvidenceRefs(value: string) {
   return [
     ...new Set(

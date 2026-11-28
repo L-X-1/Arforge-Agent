@@ -1,7 +1,7 @@
 # Arforge Capability Fusion Matrix
 
 Status: local fusion integrated; no open or partial capability rows  
-Behavioral authority: `E:\Arforge-Agent\docs\FEATURE_CONTRACT.md`  
+Behavioral authority: `<arforge-checkout>\docs\FEATURE_CONTRACT.md`  
 Target architecture authority: `AGENTS.md` and `specs/arforge-fusion.md`
 
 ## Decision rules

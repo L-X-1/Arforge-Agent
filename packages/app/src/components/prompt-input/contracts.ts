@@ -1,14 +1,24 @@
-import type { useLocal } from "@/context/local"
+import type { BoundModelSelection } from "./model-binding"
 import type { Prompt, usePrompt } from "@/context/prompt"
 import type { PromptInputHistory } from "./history-store"
 import type { FollowupDraft } from "./submit"
 import type { Accessor } from "solid-js"
+import type { AgentMenuCatalogEntry } from "./agent-options"
 
 export type PromptInputState = ReturnType<typeof usePrompt>
 
 export type PromptInputSubmission = {
   abort: () => Promise<void> | void
   handleSubmit: (event: Event) => Promise<void> | void
+}
+
+export type PromptInputQueueDiscard = {
+  sessionID: string
+  expectedEditRevision?: string
+  current: () => boolean
+  remove: (expectedEditRevision: string) => Promise<void>
+  clear: () => void
+  refresh: () => void
 }
 
 export type PromptInputGoalControl = {
@@ -25,20 +35,22 @@ export type PromptInputGoalControl = {
 
 export type PromptInputControls = {
   agents: {
-    available: { name: string; hidden?: boolean; mode: string }[]
+    available: AgentMenuCatalogEntry[]
     options: string[]
     current: string
+    unavailable?: string
     loading: boolean
     visible: boolean
     select: (name: string | undefined) => void
   }
   model: {
-    selection: ReturnType<typeof useLocal>["model"]
+    selection: BoundModelSelection
     paid: boolean
     loading: boolean
   }
   session: {
     id?: string
+    canSubmit?: Accessor<boolean>
     tabs: {
       active: () => string | undefined
       all: () => string[]
@@ -65,7 +77,11 @@ export interface PromptInputProps {
   edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
   onEditLoaded?: () => void
   shouldQueue?: () => boolean
-  onQueue?: (draft: FollowupDraft) => void
+  onQueue?: (draft: FollowupDraft) => void | Promise<void>
+  captureQueue?: () => QueuedPromptWriter | undefined
+  captureQueueDiscard?: () => PromptInputQueueDiscard | undefined
   onAbort?: () => void
   onSubmit?: () => void
 }
+
+export type QueuedPromptWriter = (draft: FollowupDraft, acceptDraft: () => void) => void | "deferred" | Promise<void | "deferred">

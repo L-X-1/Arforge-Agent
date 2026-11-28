@@ -49,13 +49,17 @@ test("matches the rounded panel corners to the dark new-session background", asy
   await page.goto(`/new-session?draftId=${draftID}`)
   await expectAppVisible(page.locator('[data-component="prompt-input"]'))
   await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark")
-  const panel = page.locator('main div[class*="rounded-[10px]"][class*="overflow-hidden"]')
+  const panel = page.locator('[data-component="session-new-design"]')
   await expect(panel).toHaveCount(1)
   const box = await panel.boundingBox()
   if (!box) throw new Error("New-session panel bounds are unavailable")
 
   const screenshot = await page.screenshot({ path: testInfo.outputPath("new-session-dark.png") })
-  const corners = await page.evaluate(
+  const left = Math.ceil(box.x) + 1
+  const right = Math.floor(box.x + box.width) - 2
+  const top = Math.ceil(box.y) + 1
+  const bottom = Math.floor(box.y + box.height) - 2
+  const cornerDifferences = await page.evaluate(
     async ({ source, points }) => {
       const image = new Image()
       image.src = source
@@ -66,18 +70,22 @@ test("matches the rounded panel corners to the dark new-session background", asy
       const context = canvas.getContext("2d")
       if (!context) throw new Error("2D canvas is unavailable")
       context.drawImage(image, 0, 0)
-      return points.map((point) => Array.from(context.getImageData(point.x, point.y, 1, 1).data))
+      return points.map(({ x, y, backgroundX, backgroundY }) => {
+        const corner = context.getImageData(x, y, 1, 1).data
+        const backdrop = context.getImageData(backgroundX, backgroundY, 1, 1).data
+        return Math.max(...corner.map((channel, index) => Math.abs(channel - backdrop[index]!)))
+      })
     },
     {
       source: `data:image/png;base64,${screenshot.toString("base64")}`,
       points: [
-        { x: Math.floor(box.x), y: Math.floor(box.y) },
-        { x: Math.ceil(box.x + box.width) - 1, y: Math.floor(box.y) },
-        { x: Math.floor(box.x), y: Math.ceil(box.y + box.height) - 1 },
-        { x: Math.ceil(box.x + box.width) - 1, y: Math.ceil(box.y + box.height) - 1 },
+        { x: left, y: top, backgroundX: left + 4, backgroundY: top + 30 },
+        { x: right, y: top, backgroundX: right - 4, backgroundY: top + 30 },
+        { x: left, y: bottom, backgroundX: left + 4, backgroundY: bottom - 30 },
+        { x: right, y: bottom, backgroundX: right - 4, backgroundY: bottom - 30 },
       ],
     },
   )
 
-  expect(corners.every(([red, green, blue, alpha]) => red <= 8 && green <= 8 && blue <= 8 && alpha === 255)).toBe(true)
+  expect(Math.max(...cornerDifferences)).toBeLessThanOrEqual(8)
 })

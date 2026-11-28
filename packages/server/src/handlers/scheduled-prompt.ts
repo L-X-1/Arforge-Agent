@@ -24,6 +24,14 @@ export const ScheduledPromptHandler = HttpApiBuilder.group(Api, "server.schedule
         }),
       )
       .handle(
+        "scheduledPrompt.preview",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* mapErrors(schedules.preview({ ...ctx.params, ...ctx.payload })),
+          }
+        }),
+      )
+      .handle(
         "scheduledPrompt.list",
         Effect.fn(function* (ctx) {
           return {
@@ -73,7 +81,7 @@ export const ScheduledPromptHandler = HttpApiBuilder.group(Api, "server.schedule
   }),
 )
 
-type ApiError<E> = E extends ScheduledPromptV2.InvalidCronError
+type ApiError<E> = E extends ScheduledPromptV2.InvalidCronError | ScheduledPromptV2.InvalidTimezoneError
   ? InvalidRequestError
   : E extends
         | ScheduledPromptV2.InvalidStateError
@@ -96,6 +104,8 @@ function mapErrors<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Ap
 function toApiError(error: unknown): unknown {
   if (typeof error !== "object" || error === null || !("_tag" in error)) return error
   switch (error._tag) {
+    case "ScheduledPrompt.InvalidTimezoneError":
+      return new InvalidRequestError({ message: "Enter a valid IANA time zone, such as Asia/Shanghai.", field: "timezone" })
     case "ScheduledPrompt.InvalidCronError": {
       const value = error as ScheduledPromptV2.InvalidCronError
       return new InvalidRequestError({ message: value.message, field: "cron" })

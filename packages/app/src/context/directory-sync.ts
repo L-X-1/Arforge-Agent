@@ -5,6 +5,7 @@ import { produce, reconcile, type SetStoreFunction } from "solid-js/store"
 import type { createServerSdkContext } from "./server-sdk"
 import type { createServerSyncContextInner } from "./server-sync"
 import type { State } from "./global-sync/types"
+import { createMcpQuickToggle } from "./global-sync/mcp"
 import { normalizeSessionInfo } from "@/utils/session"
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
@@ -146,6 +147,11 @@ export const createDirSyncContext = (
     },
     mcp: {
       toggle: (name: string) => serverSync.mcp.toggle(directory, name),
+      quick: createMcpQuickToggle({
+        status: (name) => data.mcp[name]?.status,
+        toggle: (name) => serverSync.mcp.toggle(directory, name, false),
+        read: () => serverSync.mcp.refresh(directory),
+      }),
     },
     absolute,
     get directory() {

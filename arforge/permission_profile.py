@@ -139,7 +139,6 @@ def match_any_rule(
         if item.subject == "*" or item.subject in candidates:
             return item
     return None
-    return None
 
 
 def load_rules(*, path: Path | None = None) -> list[PermissionRule]:

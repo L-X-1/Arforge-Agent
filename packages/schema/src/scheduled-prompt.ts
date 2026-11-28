@@ -31,6 +31,19 @@ export const Cron = Schema.String.check(
 })
 export type Cron = typeof Cron.Type
 
+export const Timezone = Schema.String.check(
+  Schema.isTrimmed(),
+  Schema.isNonEmpty(),
+  Schema.isMaxLength(80),
+).annotate({ identifier: "ScheduledPromptTimezone", description: "An IANA time zone, such as Asia/Shanghai." })
+export type Timezone = typeof Timezone.Type
+
+export const Preview = Schema.Struct({
+  matchedAt: DateTimeUtcFromMillis,
+  effectiveTimezone: Timezone,
+}).annotate({ identifier: "ScheduledPrompt.Preview" })
+export type Preview = typeof Preview.Type
+
 export const Prompt = Schema.String.check(
   Schema.isTrimmed(),
   Schema.isNonEmpty(),
@@ -48,6 +61,7 @@ export const Info = Schema.Struct({
   sessionID: SessionID,
   name: Name,
   cron: Cron,
+  timezone: Timezone.pipe(optional),
   prompt: Prompt,
   recurring: Schema.Boolean,
   durable: Schema.Boolean,

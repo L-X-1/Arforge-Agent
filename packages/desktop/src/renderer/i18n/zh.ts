@@ -7,6 +7,7 @@ export const dict = {
   "desktop.dialog.chooseFolder": "选择文件夹",
   "desktop.dialog.chooseFile": "选择文件",
   "desktop.dialog.saveFile": "保存文件",
+  "desktop.openApp.notFound": "找不到应用 {{app}}。",
 
   "desktop.updater.checkFailed.title": "检查更新失败",
   "desktop.updater.checkFailed.message": "无法检查更新",

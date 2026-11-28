@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionNotFoundError } from "@arforge-ai/sdk/v2/client"
 import type { ConfigInvalidError, ProviderModelNotFoundError } from "./server-errors"
-import { formatServerError, isSessionNotFoundError, parseReadableConfigInvalidError } from "./server-errors"
+import {
+  formatServerError,
+  isClientClosedRequestError,
+  isSessionNotFoundError,
+  isSessionShareUnavailable,
+  parseReadableConfigInvalidError,
+} from "./server-errors"
 
 function fill(text: string, vars?: Record<string, string | number>) {
   if (!vars) return text
@@ -31,6 +37,15 @@ function useLanguageMock() {
 }
 
 const language = useLanguageMock()
+
+test("recognizes only the matching structured share refusal", () => {
+  const body = { _tag: "ServiceUnavailableError", service: "session.share" }
+  expect(isSessionShareUnavailable(new Error("HTTP 503", { cause: { body } }), "share")).toBe(true)
+  expect(isSessionShareUnavailable({ ...body, service: "session.unshare" }, "unshare")).toBe(true)
+  expect(isSessionShareUnavailable(body, "unshare")).toBe(false)
+  expect(isSessionShareUnavailable({ ...body, service: "database" }, "share")).toBe(false)
+  expect(isSessionShareUnavailable(new Error("HTTP 503"), "share")).toBe(false)
+})
 
 describe("parseReadableConfigInvalidError", () => {
   test("formats issues with file path", () => {
@@ -142,9 +157,32 @@ describe("formatServerError", () => {
 
     expect(formatServerError(wrapped, language.t)).toBe("Arquivo de config em config invalido: Missing host")
   })
+
+  test("shows actionable model preflight feedback through the existing error response", () => {
+    const body = {
+      _tag: "InvalidRequestError",
+      kind: "session.prompt.model",
+      message: "Select an available model or connect a provider in Settings.",
+    }
+    const wrapped = new Error("Request failed with status 400", { cause: { body, status: 400 } })
+    expect(formatServerError(wrapped, language.t)).toBe(body.message)
+    expect(formatServerError(body, language.t)).toBe(body.message)
+  })
 })
 
 describe("isSessionNotFoundError", () => {
+  test("recognizes the exact protocol error after Solid wraps it for a boundary", () => {
+    const body = {
+      _tag: "SessionNotFoundError",
+      sessionID: "ses_missing",
+      message: "Session not found",
+    } satisfies SessionNotFoundError
+    const wrapped = new Error("Unknown error", { cause: body })
+
+    expect(isSessionNotFoundError(wrapped, body.sessionID)).toBe(true)
+    expect(isSessionNotFoundError(wrapped, "ses_other")).toBe(false)
+  })
+
   test("matches an SDK-wrapped error for the requested session", () => {
     const body = {
       _tag: "SessionNotFoundError",
@@ -171,5 +209,25 @@ describe("isSessionNotFoundError", () => {
         "ses_tab",
       ),
     ).toBe(false)
+  })
+})
+
+describe("isClientClosedRequestError", () => {
+  test("matches the generated client status cause", () => {
+    expect(isClientClosedRequestError(new Error("UnexpectedStatus", { cause: { status: 499 } }))).toBe(true)
+    expect(isClientClosedRequestError({ statusCode: "499" })).toBe(true)
+  })
+
+  test("matches the SDK interceptor message", () => {
+    expect(
+      isClientClosedRequestError(
+        new Error("arforge server GET http://127.0.0.1:1234/agent → 499 unknown: (empty response body)"),
+      ),
+    ).toBe(true)
+  })
+
+  test("does not hide other server failures", () => {
+    expect(isClientClosedRequestError(new Error("arforge server GET /agent → 500 unknown"))).toBe(false)
+    expect(isClientClosedRequestError({ status: 408, message: "request timed out" })).toBe(false)
   })
 })

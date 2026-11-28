@@ -19,6 +19,7 @@ import {
   createEffect,
   createMemo,
   createResource,
+  createSignal,
   createUniqueId,
   For,
   Match,
@@ -57,6 +58,7 @@ export function useProviderConnectController(options: { onBack?: () => void } = 
 export const DialogConnectProvider: Component<{
   directory?: Accessor<string | undefined>
   controller?: ReturnType<typeof useProviderConnectController>
+  onCloseAutoFocus?: (event: Event) => void
 }> = (props) => {
   const fallback = useProviderConnectController()
   const controller = props.controller ?? fallback
@@ -65,6 +67,10 @@ export const DialogConnectProvider: Component<{
   const newLayout = settings.general.newLayoutDesigns
   const reset = controller.back
   const back = { current: reset }
+  const [customSaving, setCustomSaving] = createSignal(false)
+  const goBack = () => {
+    if (!customSaving()) back.current()
+  }
   let focusHost: HTMLDivElement | undefined
   const holdFocus = () => focusHost?.focus({ preventScroll: true })
   const select = (provider?: string) => {
@@ -76,7 +82,7 @@ export const DialogConnectProvider: Component<{
     return (
       <Switch>
         <Match when={controller.selected() === CUSTOM_ID}>
-          <CustomProviderForm autofocus={!newLayout()} />
+          <CustomProviderForm autofocus={!newLayout()} onSavingChange={setCustomSaving} />
         </Match>
         <Match when={controller.selected() && controller.selected() !== CUSTOM_ID ? controller.selected() : undefined}>
           {(provider) => (
@@ -106,13 +112,15 @@ export const DialogConnectProvider: Component<{
         <Dialog
           class="h-full"
           transition
+          onCloseAutoFocus={props.onCloseAutoFocus}
           title={
             <Show when={controller.selected()} fallback={language.t("command.provider.connect")}>
               <IconButton
                 tabIndex={-1}
                 icon="arrow-left"
                 variant="ghost"
-                onClick={() => back.current()}
+                disabled={customSaving()}
+                onClick={goBack}
                 aria-label={language.t("common.goBack")}
               />
             </Show>
@@ -123,6 +131,7 @@ export const DialogConnectProvider: Component<{
       }
     >
       <DialogV2
+        onCloseAutoFocus={props.onCloseAutoFocus}
         containerClass="!h-[min(calc(100vh_-_16px),512px)] !w-[min(calc(100vw_-_16px),640px)]"
         class="[font-family:var(--v2-font-family-sans)] [&_[data-slot=dialog-header]]:!px-5 [&_[data-slot=dialog-header-title]]:!text-[15px] [&_[data-slot=dialog-header-title]]:!tracking-[-0.13px]"
       >
@@ -134,7 +143,8 @@ export const DialogConnectProvider: Component<{
             <button
               type="button"
               class="flex size-5 items-center justify-center rounded-sm text-v2-icon-icon-muted hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:outline-none"
-              onClick={() => back.current()}
+              disabled={customSaving()}
+              onClick={goBack}
               aria-label={language.t("common.goBack")}
             >
               <Icon name="arrow-left" size="small" />
@@ -179,7 +189,7 @@ function ProviderPicker(props: {
       key={(x) => x?.id}
       items={() => {
         language.locale()
-        return [{ id: CUSTOM_ID, name: customLabel() }, ...providers.all().values()]
+        return [{ id: CUSTOM_ID, name: customLabel() }, ...providers.connectionChoices()]
       }}
       filterKeys={["id", "name"]}
       groupBy={(x) => (popularProviders.includes(x.id) ? popularGroup() : otherGroup())}
@@ -232,7 +242,7 @@ function ProviderPickerV2(props: {
   const all = createMemo(() => {
     language.locale()
     const query = store.filter.trim().toLowerCase()
-    const values = [custom(), ...providers.all().values()]
+    const values = [custom(), ...providers.connectionChoices()]
     if (!query) return values
     return values.filter((provider) => `${provider.id} ${provider.name}`.toLowerCase().includes(query))
   })
@@ -360,16 +370,42 @@ function ProviderConnection(props: {
   onBack: () => void
   setBack: (handler: () => void) => void
 }) {
-  const dialog = useDialog()
-  const serverSync = useServerSync()
   const serverSDK = useServerSDK()
+  const params = useParams()
+  const source = createMemo(() => ({
+    sdk: serverSDK(),
+    directory: props.directory?.() ?? decode64(params.dir),
+    provider: props.provider,
+  }))
+  return <Show when={source()} keyed>{(requested) => (
+    <ProviderConnectionContent
+      provider={requested.provider}
+      directory={() => requested.directory}
+      onBack={props.onBack}
+      setBack={props.setBack}
+    />
+  )}</Show>
+}
+
+function ProviderConnectionContent(props: {
+  provider: string
+  directory?: Accessor<string | undefined>
+  onBack: () => void
+  setBack: (handler: () => void) => void
+}) {
+  const dialog = useDialog()
+  const requestedSync = useServerSync()()
+  const requestedSDK = useServerSDK()()
+  const serverSync = () => requestedSync
+  const serverSDK = () => requestedSDK
   const queryClient = useQueryClient()
   const params = useParams()
   const language = useLanguage()
   const settings = useSettings()
   const newLayout = settings.general.newLayoutDesigns
   const providers = useProviders(props.directory)
-  const directory = () => props.directory?.() ?? decode64(params.dir)
+  const requestedDirectory = props.directory?.() ?? decode64(params.dir)
+  const directory = () => requestedDirectory
   const location = () => {
     const value = directory()
     return value ? { directory: value } : undefined
@@ -703,11 +739,13 @@ function ProviderConnection(props: {
   })
 
   async function complete() {
+    if (!alive.value) return
     oauthLifecycle.finished = true
     const value = directory()
     await queryClient
       .refetchQueries(serverSync().queryOptions.providers(value ? pathKey(value) : null))
       .catch(() => undefined)
+    if (!alive.value) return
     dialog.close()
     showToast({
       variant: "success",
@@ -795,9 +833,12 @@ function ProviderConnection(props: {
 
   function ApiAuthView() {
     let apiKey: HTMLInputElement | undefined
+    let active = true
+    onCleanup(() => { active = false })
     const errorID = createUniqueId()
     const [formStore, setFormStore] = createStore({
       value: "",
+      busy: false,
       error: undefined as string | undefined,
     })
 
@@ -808,6 +849,7 @@ function ProviderConnection(props: {
 
     async function handleSubmit(e: SubmitEvent) {
       e.preventDefault()
+      if (formStore.busy || !active) return
 
       const form = e.currentTarget as HTMLFormElement
       const formData = new FormData(form)
@@ -818,13 +860,19 @@ function ProviderConnection(props: {
         return
       }
 
-      setFormStore("error", undefined)
-      await serverSDK().api.integration.connect.key({
-        integrationID: props.provider,
-        location: location(),
-        key: apiKey,
-      })
-      await complete()
+      setFormStore({ error: undefined, busy: true })
+      try {
+        await serverSDK().api.integration.connect.key({
+          integrationID: props.provider,
+          location: location(),
+          key: apiKey,
+        })
+        if (active && alive.value) await complete()
+      } catch (error) {
+        if (active && alive.value) setFormStore("error", formatError(error, language.t("common.requestFailed")))
+      } finally {
+        if (active) setFormStore("busy", false)
+      }
     }
 
     if (newLayout())
@@ -838,6 +886,7 @@ function ProviderConnection(props: {
                 ref={apiKey}
                 class="!w-full"
                 name="apiKey"
+                type="password"
                 placeholder={language.t("provider.connect.apiKey.placeholder")}
                 value={formStore.value}
                 invalid={formStore.error !== undefined}
@@ -854,7 +903,7 @@ function ProviderConnection(props: {
                 </div>
               )}
             </Show>
-            <ButtonV2 type="submit" variant="contrast">
+            <ButtonV2 type="submit" variant="contrast" disabled={formStore.busy} aria-busy={formStore.busy}>
               {language.t("common.continue")}
             </ButtonV2>
           </form>
@@ -870,7 +919,7 @@ function ProviderConnection(props: {
           <TextField
             autofocus={!newLayout()}
             ref={apiKey}
-            type="text"
+            type="password"
             label={language.t("provider.connect.apiKey.label", { provider: provider().name })}
             placeholder={language.t("provider.connect.apiKey.placeholder")}
             name="apiKey"
@@ -879,7 +928,7 @@ function ProviderConnection(props: {
             validationState={formStore.error ? "invalid" : undefined}
             error={formStore.error}
           />
-          <Button class="w-auto" type="submit" size="large" variant="primary">
+          <Button class="w-auto" type="submit" size="large" variant="primary" disabled={formStore.busy} aria-busy={formStore.busy}>
             {language.t("common.continue")}
           </Button>
         </form>

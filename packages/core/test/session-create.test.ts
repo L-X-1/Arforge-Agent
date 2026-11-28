@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Effect, Layer, Stream } from "effect"
+import { DateTime, Effect, Exit, Layer, Stream } from "effect"
 import { AgentV2 } from "@arforge-ai/core/agent"
 import { asc, eq } from "drizzle-orm"
 import { Database } from "@arforge-ai/core/database/database"
 import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"
 import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { EventV2 } from "@arforge-ai/core/event"
-import { EventTable } from "@arforge-ai/core/event/sql"
+import { EventSequenceTable, EventTable } from "@arforge-ai/core/event/sql"
 import { Location } from "@arforge-ai/core/location"
 import { ModelV2 } from "@arforge-ai/core/model"
 import { ProjectV2 } from "@arforge-ai/core/project"
@@ -21,6 +21,7 @@ import { SessionProjector } from "@arforge-ai/core/session/projector"
 import { SessionExecution } from "@arforge-ai/core/session/execution"
 import { SessionInput } from "@arforge-ai/core/session/input"
 import { SessionEvent } from "@arforge-ai/core/session/event"
+import { SessionMessage } from "@arforge-ai/core/session/message"
 import { SessionTable } from "@arforge-ai/core/session/sql"
 import { SessionStore } from "@arforge-ai/core/session/store"
 import { WorkspaceV2 } from "@arforge-ai/core/workspace"
@@ -47,7 +48,177 @@ const it = testEffect(
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
 const id = SessionV2.ID.create()
 
+describe("SessionV2.fork", () => {
+  it.effect("replays an acknowledged branch ID only for its original source and message boundary", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const database = yield* Database.Service
+      const owner = { tenantID: "ten_fork_receipt", userID: "usr_fork_receipt" }
+      yield* database.runAsPrincipal(owner, Effect.gen(function* () {
+        const source = yield* sessions.create({ location })
+        const other = yield* sessions.create({ location })
+        const boundary = SessionMessage.ID.create()
+        yield* events.publish(SessionEvent.Prompted, {
+          sessionID: source.id, messageID: boundary, prompt: Prompt.make({ text: "Boundary" }),
+          delivery: "queue", timestamp: yield* DateTime.now,
+        })
+        const branchID = SessionV2.ID.create()
+        const request = { sessionID: source.id, messageID: boundary, branchID }
+        const created = yield* sessions.fork(request)
+        const replay = yield* sessions.fork(request)
+        expect(replay).toEqual(created)
+        expect(created.id).toBe(branchID)
+        expect(yield* sessions.messages({ sessionID: branchID })).toEqual([])
+        for (const incompatible of [
+          { sessionID: other.id, branchID },
+          { sessionID: source.id, branchID },
+          { sessionID: source.id, branchID: other.id },
+        ]) {
+          const conflict = yield* sessions.fork(incompatible).pipe(Effect.flip)
+          expect(conflict._tag).toBe("Session.ForkConflictError")
+        }
+        expect(yield* sessions.list()).toHaveLength(3)
+        expect(yield* sessions.messages({ sessionID: source.id })).toHaveLength(1)
+      }))
+    }),
+  )
+
+  it.effect("copies only earlier visible messages under new identities without admitting work", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const database = yield* Database.Service
+      const owner = { tenantID: "ten_fork_owner", userID: "usr_fork_owner" }
+      const other = { tenantID: "ten_fork_other", userID: "usr_fork_other" }
+      yield* database.runAsPrincipal(owner, Effect.gen(function* () {
+        const source = yield* sessions.create({ location, title: "Source conversation" })
+        const first = SessionMessage.ID.create()
+        const boundary = SessionMessage.ID.create()
+        const timestamp = yield* DateTime.now
+        for (const [messageID, text] of [[first, "Prior message"], [boundary, "Boundary prompt"]] as const) {
+          yield* events.publish(SessionEvent.Prompted, {
+            sessionID: source.id,
+            messageID,
+            timestamp,
+            prompt: Prompt.make({
+              text,
+              scheduledTasks: messageID === first
+                ? [{ id: "prt_fork_fixture", prompt: "inspect workspace", description: "Inspect workspace", agent: "reviewer" }]
+                : undefined,
+            }),
+            delivery: "queue",
+          })
+        }
+        const before = yield* sessions.messages({ sessionID: source.id, order: "asc" })
+        expect(before).toHaveLength(2)
+        const unavailable = yield* database.runAsPrincipal(other, sessions.fork({ sessionID: source.id })).pipe(Effect.flip)
+        expect(unavailable._tag).toBe("Session.NotFoundError")
+        const missing = yield* sessions.fork({ sessionID: source.id, messageID: SessionMessage.ID.create() }).pipe(Effect.flip)
+        expect(missing._tag).toBe("Session.MessageNotFoundError")
+        expect(yield* sessions.list()).toHaveLength(1)
+
+        const branch = yield* sessions.fork({ sessionID: source.id, messageID: boundary })
+        expect(branch).toMatchObject({ title: "Source conversation (fork #1)", location })
+        const copied = yield* sessions.messages({ sessionID: branch.id, order: "asc" })
+        expect(copied).toMatchObject([{ type: "user", text: "Prior message" }])
+        expect(copied[0]?.type === "user" && copied[0].scheduledTasks).toBeUndefined()
+        expect(copied[0]?.id).not.toBe(first)
+        expect(yield* SessionInput.find(database.db, copied[0]!.id)).toBeUndefined()
+        expect(yield* sessions.messages({ sessionID: source.id, order: "asc" })).toEqual(before)
+
+        const full = yield* sessions.fork({ sessionID: source.id })
+        expect(yield* sessions.messages({ sessionID: full.id, order: "asc" })).toMatchObject([
+          { type: "user", text: "Prior message" },
+          { type: "user", text: "Boundary prompt" },
+        ])
+
+        const beforeRollback = yield* sessions.list()
+        yield* events.project(SessionEvent.MessageForked, (event) =>
+          event.data.message.type === "user" && event.data.message.text === "Boundary prompt"
+            ? Effect.die("fixture fork projection failure")
+            : Effect.void,
+        )
+        const failed = yield* sessions.fork({ sessionID: source.id }).pipe(Effect.exit)
+        expect(Exit.isFailure(failed)).toBe(true)
+        expect(yield* sessions.list()).toEqual(beforeRollback)
+      }))
+    }),
+  )
+})
+
 describe("SessionV2.create", () => {
+  it.effect("creates sessions and durable rows for the captured principal", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const principal = { tenantID: "ten_captured_create", userID: "usr_captured_create" }
+      const created = yield* database.runAsPrincipal(principal, sessions.create({ location }))
+      const ownership = { tenant_id: principal.tenantID, owner_user_id: principal.userID }
+
+      expect(yield* database.runAsPrincipal(principal, sessions.get(created.id))).toEqual(created)
+      expect(yield* database.runAsPrincipal(principal, sessions.create({ id: created.id, location }))).toEqual(created)
+      expect(yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, created.id)).get()).toMatchObject(ownership)
+      expect(yield* database.db.select().from(EventTable).where(eq(EventTable.aggregate_id, created.id)).get()).toMatchObject(ownership)
+      expect(yield* database.db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, created.id)).get()).toMatchObject(ownership)
+      expect(yield* Database.CurrentPrincipal).toBeUndefined()
+    }),
+  )
+
+  it.effect("rejects another principal's existing create ID without revealing or changing it", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const created = yield* sessions.create({ location })
+      const before = yield* database.db.select().from(EventTable).all()
+      const foreign = { tenantID: "ten_foreign_create", userID: "usr_foreign_create" }
+      expect(Exit.isFailure(yield* database.runAsPrincipal(foreign, sessions.get(created.id)).pipe(Effect.exit))).toBe(true)
+
+      const retried = yield* database.runAsPrincipal(foreign, sessions.create({ id: created.id, location })).pipe(Effect.exit)
+      expect(Exit.isFailure(retried)).toBe(true)
+      expect(yield* database.db.select().from(EventTable).all()).toEqual(before)
+      expect(yield* sessions.get(created.id)).toEqual(created)
+    }),
+  )
+
+  it.effect("filters session search and counts to the captured principal", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const local = yield* sessions.create({ location })
+      const foreign = { tenantID: "ten_foreign_list", userID: "usr_foreign_list" }
+      const rows = yield* database.runAsPrincipal(foreign, sessions.list({ directory: location.directory, search: local.title }))
+      expect(rows).toEqual([])
+      expect((yield* sessions.list({ directory: location.directory })).map((row) => row.id)).toEqual([local.id])
+    }),
+  )
+
+  it.effect("keeps one owner when different principals race the same supplied create ID", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionV2.Service
+      const database = yield* Database.Service
+      const id = SessionV2.ID.create()
+      const principals = [
+        { tenantID: "ten_race_a", userID: "usr_race_a" },
+        { tenantID: "ten_race_b", userID: "usr_race_b" },
+      ]
+      const attempts = yield* Effect.all(principals.map((principal) =>
+        database.runAsPrincipal(principal, sessions.create({ id, location })).pipe(Effect.exit),
+      ), { concurrency: "unbounded" })
+      expect(attempts.filter(Exit.isSuccess)).toHaveLength(1)
+      expect(attempts.filter(Exit.isFailure)).toHaveLength(1)
+      const winner = principals[attempts.findIndex(Exit.isSuccess)]!
+      const loser = principals[attempts.findIndex(Exit.isFailure)]!
+      expect((yield* database.runAsPrincipal(winner, sessions.get(id))).id).toBe(id)
+      expect(Exit.isFailure(yield* database.runAsPrincipal(loser, sessions.get(id)).pipe(Effect.exit))).toBe(true)
+      expect((yield* database.runAsPrincipal(winner, sessions.list())).map((session) => session.id)).toEqual([id])
+      expect(yield* database.runAsPrincipal(loser, sessions.list())).toEqual([])
+      expect(yield* database.db.select().from(EventTable).all()).toMatchObject([
+        { aggregate_id: id, seq: 0, tenant_id: winner.tenantID, owner_user_id: winner.userID },
+      ])
+    }),
+  )
+
   it.effect("creates a fresh projected session when the ID is omitted", () =>
     Effect.gen(function* () {
       const session = yield* SessionV2.Service
@@ -161,6 +332,36 @@ describe("SessionV2.create", () => {
       })
 
       expect(yield* session.create(input)).toMatchObject({ id, agent: "build" })
+    }),
+  )
+
+  it.effect("clears an archived timestamp when the durable session snapshot is restored", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const created = yield* session.create({ id, location })
+      const info = SessionV1.SessionInfo.make({
+        id,
+        slug: "archive-test",
+        version: "test",
+        projectID: created.projectID,
+        directory: created.location.directory,
+        title: "Keep this session",
+        time: { created: 0, updated: 1 },
+      })
+      const archiveTime = 1234
+      yield* events.publish(SessionV1.Event.Updated, {
+        sessionID: id,
+        info: { ...info, time: { ...info.time, archived: archiveTime } },
+      })
+      const archived = yield* session.get(id)
+      expect(archived.time.archived).toBeDefined()
+      yield* events.publish(SessionV1.Event.Updated, { sessionID: id, info })
+      const restored = yield* session.get(id)
+      expect(restored).toEqual({ ...archived, time: { ...archived.time, archived: undefined } })
+      const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
+      expect(row?.time_archived).toBeNull()
     }),
   )
 
@@ -310,7 +511,7 @@ describe("SessionV2.create", () => {
       const session = yield* SessionV2.Service
       const created = yield* session.create({ location })
       const unavailable = (
-        effect: Effect.Effect<void, SessionV2.NotFoundError | SessionV2.OperationUnavailableError>,
+        effect: Effect.Effect<void, SessionV2.NotFoundError | SessionV2.OperationUnavailableError | import("../src/session/execution").OperationError>,
       ) =>
         effect.pipe(
           Effect.flip,

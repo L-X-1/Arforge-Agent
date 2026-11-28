@@ -81,9 +81,7 @@ describe("arforge run (non-interactive subprocess)", () => {
     30_000,
   )
 
-  // The test provider's SSE error item is interpreted by the SDK as an unknown
-  // finish, not a fatal provider/session error. Lock that distinction in so it
-  // is not accidentally used as the failure compatibility oracle.
+  // Exercise a completed response with an unrecognized finish reason.
   cliIt.concurrent(
     "unknown stream finish preserves partial output and exits 0",
     ({ llm, arforge }) =>
@@ -94,11 +92,15 @@ describe("arforge run (non-interactive subprocess)", () => {
             description: "Print deterministic output",
           }),
         )
-        yield* llm.fail("upstream provider exploded mid-stream")
-        const result = yield* arforge.run("trigger midstream error", { timeoutMs: 30_000 })
-        expect(result.exitCode).toBe(0)
+        yield* llm.push(reply().unknownFinish())
+        const result = yield* arforge.run("trigger unknown finish", {
+          extraArgs: ["--dangerously-skip-permissions"],
+          timeoutMs: 30_000,
+        })
+        arforge.expectExit(result, 0, "unknown stream finish")
         expect(result.stdout).toBe("partial response\n")
-        expect(result.stderr).not.toContain("upstream provider exploded mid-stream")
+        expect(result.stderr).toContain("Command exited with code 0.")
+        expect(result.stderr).not.toContain("Error:")
       }),
     60_000,
   )
@@ -222,11 +224,14 @@ describe("arforge run (non-interactive subprocess)", () => {
             description: "Print deterministic output",
           }),
         )
-        yield* llm.fail("provider failed")
-        const result = yield* arforge.run("fail after output", { format: "json" })
+        yield* llm.push(reply().unknownFinish())
+        const result = yield* arforge.run("complete after partial output", {
+          format: "json",
+          extraArgs: ["--dangerously-skip-permissions"],
+        })
 
         const events = arforge.parseJsonEvents(result.stdout)
-        expect(result.exitCode).toBe(0)
+        arforge.expectExit(result, 0, "JSON unknown stream finish")
         expect(events.map((event) => event.type)).toEqual([
           "step_start",
           "text",
@@ -245,12 +250,15 @@ describe("arforge run (non-interactive subprocess)", () => {
     "rejects requested permissions by default and allows them with the dangerous flag",
     ({ home, llm, arforge }) =>
       Effect.gen(function* () {
+        yield* Effect.promise(() => Bun.write(`${home}/denied-file`, "keep"))
         yield* llm.tool("bash", { command: "rm -f denied-file", description: "Remove a test file" })
         yield* llm.text("continued after rejection")
         const denied = yield* arforge.run("request permission", { permission: { bash: "ask" } })
         arforge.expectExit(denied, 0)
         expect(denied.stderr).toContain("permission requested: bash")
+        expect(denied.stderr).not.toContain("Error:")
         expect(denied.stdout).toBe("")
+        expect(yield* Effect.promise(() => Bun.file(`${home}/denied-file`).text())).toBe("keep")
 
         yield* llm.reset
         yield* llm.tool("bash", { command: "rm -f allowed-file", description: "Remove a test file" })

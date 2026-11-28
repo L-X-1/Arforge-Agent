@@ -292,7 +292,9 @@ describe("plugin.openai.ws-pool", () => {
     })
     const fetch = OpenAIWebSocketPool.createWebSocketFetch({
       url: server.url,
-      idleTimeout: 20,
+      // This option also bounds the live response, so leave time for its real
+      // loopback exchange before waiting for the idle connection to close.
+      idleTimeout: 250,
     })
 
     const first = await fetch(server.url, streamRequest())

@@ -171,6 +171,20 @@ export const makeTaskGraphGroup = <I extends HttpApiMiddleware.AnyId, S>(
           }),
         ),
     )
+    .add(
+      HttpApiEndpoint.post("taskGraph.clearConfirmed", `${root}/clear-confirmed`, {
+        params,
+        payload: Schema.Struct({ tasks: TaskGraph.ConfirmedClearTargets }),
+        success: Schema.Struct({ data: Schema.Struct({ deleted: PositiveInt }) }),
+        error: [ConflictError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.taskGraph.clearConfirmed",
+          summary: "Clear confirmed terminal tasks",
+          description: "Atomically delete only the confirmed completed or cancelled task revisions. A stale target leaves the entire batch untouched.",
+        })),
+    )
     .annotateMerge(
       OpenApi.annotations({
         title: "task graph",

@@ -9,6 +9,7 @@ import { FileAttachment, Prompt } from "./prompt"
 import { DateTimeUtcFromMillis, RelativePath, statics } from "./schema"
 import { SessionID } from "./session-id"
 import { ascending } from "./identifier"
+import { AgentRuntime } from "./agent-runtime"
 
 export const ID = Schema.String.check(Schema.isStartsWith("msg_")).pipe(
   Schema.brand("Session.Message.ID"),
@@ -20,6 +21,12 @@ export interface UnknownError extends Schema.Schema.Type<typeof UnknownError> {}
 export const UnknownError = Schema.Struct({
   type: Schema.Literal("unknown"),
   message: Schema.String,
+  /** Set when the runner interrupts an active provider turn. */
+  interrupted: Schema.Literal(true).pipe(optional),
+  /** Public provider facts only; raw HTTP diagnostics stay on the execution cause. */
+  reason: Schema.Literals(["Authentication", "QuotaExceeded", "RateLimit"]).pipe(optional),
+  statusCode: Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 599 })).pipe(optional),
+  retryable: Schema.Boolean.pipe(optional),
 }).annotate({ identifier: "Session.Error.Unknown" })
 
 const Base = {
@@ -48,6 +55,11 @@ export const User = Schema.Struct({
   text: Prompt.fields.text,
   files: Prompt.fields.files,
   agents: Prompt.fields.agents,
+  scheduledTasks: Prompt.fields.scheduledTasks,
+  system: Prompt.fields.system,
+  route: Prompt.fields.route,
+  command: Prompt.fields.command,
+  format: Prompt.fields.format,
   type: Schema.Literal("user"),
 }).annotate({ identifier: "Session.Message.User" })
 
@@ -66,6 +78,21 @@ export const System = Schema.Struct({
   text: Schema.String,
 }).annotate({ identifier: "Session.Message.System" })
 
+/** Terminal outcomes are optional for messages written before structured Shell receipts. */
+export const ShellOutcome = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("succeeded"), exitCode: Schema.Literal(0) }),
+  Schema.Struct({
+    status: Schema.Literal("failed"),
+    error: Schema.String,
+    exitCode: Schema.Int.pipe(optional),
+  }),
+  Schema.Struct({
+    status: Schema.Literals(["cancelled", "uncertain"]),
+    error: Schema.String,
+  }),
+]).annotate({ identifier: "Session.Message.ShellOutcome" })
+export type ShellOutcome = typeof ShellOutcome.Type
+
 export interface Shell extends Schema.Schema.Type<typeof Shell> {}
 export const Shell = Schema.Struct({
   ...Base,
@@ -73,6 +100,7 @@ export const Shell = Schema.Struct({
   callID: Schema.String,
   command: Schema.String,
   output: Schema.String,
+  outcome: ShellOutcome.pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
     completed: DateTimeUtcFromMillis.pipe(optional),
@@ -99,6 +127,8 @@ export const ToolStateCompleted = Schema.Struct({
   input: Schema.Record(Schema.String, Schema.Unknown),
   attachments: FileAttachment.pipe(Schema.Array, optional),
   content: ToolContent.pipe(Schema.Array),
+  /** Storage-safe managed output receipts; outputPaths is compatibility-only. */
+  artifactRefs: Schema.Array(Schema.suspend(() => AgentRuntime.OpaqueArtifactRef)).pipe(optional),
   outputPaths: Schema.Array(Schema.String).pipe(optional),
   structured: Schema.Record(Schema.String, Schema.Unknown),
   result: Schema.Unknown.pipe(optional),
@@ -111,6 +141,8 @@ export const ToolStateError = Schema.Struct({
   content: ToolContent.pipe(Schema.Array),
   structured: Schema.Record(Schema.String, Schema.Unknown),
   error: UnknownError,
+  artifactRefs: Schema.Array(Schema.suspend(() => AgentRuntime.OpaqueArtifactRef)).pipe(optional),
+  outputPaths: Schema.Array(Schema.String).pipe(optional),
   result: Schema.Unknown.pipe(optional),
 }).annotate({ identifier: "Session.Message.ToolState.Error" })
 
@@ -169,6 +201,8 @@ export const Assistant = Schema.Struct({
   agent: Schema.String,
   model: Model.Ref,
   content: AssistantContent.pipe(Schema.Array),
+  /** Final validated value captured by the canonical StructuredOutput tool. */
+  structured: Schema.Record(Schema.String, Schema.Json).pipe(optional),
   delivery: PrimaryDelivery.Metadata.pipe(optional),
   snapshot: Schema.Struct({
     start: Schema.String.pipe(optional),

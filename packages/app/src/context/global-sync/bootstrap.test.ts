@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import { QueryClient } from "@tanstack/solid-query"
-import type { Config, ArforgeClient, Project } from "@arforge-ai/sdk/v2/client"
+import type { Config, ArforgeClient, Project, QuestionRequest } from "@arforge-ai/sdk/v2/client"
 import type { AgentApi, CatalogApi, CommandApi, ProjectApi, ReferenceApi } from "@arforge-ai/client/promise"
+import { Arforge } from "@arforge-ai/client/promise"
 import type { NormalizedProviderListResponse } from "@arforge-ai/session-ui/context"
 import {
   bootstrapDirectory,
@@ -16,6 +17,10 @@ import {
 import type { State, VcsCache } from "./types"
 import { ServerScope } from "@/utils/server-scope"
 import type { ServerApi } from "@/utils/server"
+import { Model } from "@arforge-ai/schema/model"
+import { Provider } from "@arforge-ai/schema/provider"
+import type { ServerSession } from "../server-session"
+import { createPendingRequestRetirement } from "./permission-retirement"
 
 const provider = { all: new Map(), connected: [], default: {} } satisfies NormalizedProviderListResponse
 const api = {
@@ -125,6 +130,78 @@ describe("bootstrapDirectory", () => {
     expect(store.status).toBe("complete")
     expect(mcpReads).toEqual([])
   })
+
+  test("a held question snapshot cannot restore an interrupted request or overwrite a newer question", async () => {
+    const stopped = { id: "que_stopped", sessionID: "ses_stopped", questions: [] } satisfies QuestionRequest
+    const old = { id: "que_old", sessionID: "ses_live", questions: [] } satisfies QuestionRequest
+    const fresh = { ...old, id: "que_fresh" }
+    const other = { id: "que_other", sessionID: "ses_other", questions: [] } satisfies QuestionRequest
+    const [store, setStore] = directoryState()
+    const [sessionData, setSession] = createStore({
+      question: { ses_stopped: [stopped], ses_live: [old] } as Record<string, QuestionRequest[]>,
+    })
+    const getInfo = (sessionID: string) => ({ id: sessionID, directory: "/project" })
+    const session = {
+      data: sessionData,
+      set: setSession,
+      resolve: async (sessionID: string) => getInfo(sessionID),
+      get: getInfo,
+    } as unknown as ServerSession
+    const started = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<QuestionRequest[]>()
+    const released = Promise.withResolvers<void>()
+    const retirement = createPendingRequestRetirement("question", {
+      get: (id) => sessionData.question[id] ?? [],
+      set: (id, requests) => setSession("question", id, requests),
+      read: async () => [],
+      capture: () => () => true,
+      onError: (error) => {
+        throw error
+      },
+    })
+
+    await bootstrapDirectory({
+      directory: "/project",
+      scope: ServerScope.local,
+      mcp: false,
+      global: { config: {}, path: store.path, project: [], provider },
+      sdk: { config: { get: async () => ({ data: {} }) } } as unknown as ArforgeClient,
+      api: {
+        ...api,
+        question: {
+          ...api.question,
+          request: {
+            list: async () => {
+              started.resolve()
+              return { data: await response.promise }
+            },
+          },
+        },
+      } as unknown as ServerApi,
+      store,
+      setStore,
+      vcsCache: { setStore() {} } as unknown as VcsCache,
+      loadSessions() {},
+      translate: (key) => key,
+      queryClient: new QueryClient(),
+      session,
+      protocol: Promise.resolve("v2"),
+      watchQuestionSnapshot: () => {
+        const snapshot = retirement.watchSnapshot()
+        return { ...snapshot, release: () => { snapshot.release(); released.resolve() } }
+      },
+    })
+
+    await started.promise
+    retirement.observe({ type: "session.next.step.failed", properties: { sessionID: stopped.sessionID } })
+    await retirement.refresh(stopped.sessionID)
+    setSession("question", fresh.sessionID, [fresh])
+    retirement.observe({ type: "question.asked", properties: fresh })
+    response.resolve([stopped, old, other])
+    await released.promise
+
+    expect(sessionData.question).toEqual({ ses_stopped: [], ses_live: [fresh], ses_other: [other] })
+  })
 })
 
 describe("query keys", () => {
@@ -169,6 +246,24 @@ describe("query keys", () => {
     expect(result.connected).toEqual(["openai"])
   })
 
+  test("preserves unavailable exact aliases delivered separately from available choices", async () => {
+    const providerID = Provider.ID.make("deepseek")
+    const id = Model.ID.make("deepseek-v4-flash")
+    const exact = { ...Model.Info.empty(providerID, id), enabled: false }
+    const api = Arforge.make({
+      baseUrl: "http://owned-alias.test",
+      fetch: Object.assign(async (input: RequestInfo | URL) => {
+        const pathname = new URL(input instanceof Request ? input.url : input).pathname
+        if (pathname === "/api/model") return Response.json({ data: [], exactAliases: [exact] })
+        if (pathname === "/api/model/default") return Response.json({ data: null })
+        if (pathname === "/api/provider") return Response.json({ data: [{ id: providerID, name: "DeepSeek" }] })
+        throw new Error(`Unexpected request: ${pathname}`)
+      }, { preconnect: () => {} }),
+    })
+    const result = await new QueryClient().fetchQuery(loadProvidersQuery(ServerScope.local, "/repo", api))
+    expect(result.all.get(providerID)?.models[id]).toMatchObject({ id, enabled: false, listed: false })
+  })
+
   test("loads agents from the current location-scoped endpoint", async () => {
     const calls: unknown[] = []
     const api = {
@@ -182,6 +277,28 @@ describe("query keys", () => {
 
     expect(calls).toEqual([{ location: { directory: "/repo" } }])
     expect(result).toEqual([])
+  })
+
+  test("Windows directory aliases share the same Agent query without crossing server scopes", async () => {
+    const calls: unknown[] = []
+    const api = {
+      list: async (input: unknown) => {
+        calls.push(input)
+        return { location: {}, data: [] }
+      },
+    } as unknown as AgentApi
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } })
+    const raw = loadAgentsQuery(ServerScope.local, String.raw`C:\owned\repo`, api)
+    const canonical = loadAgentsQuery(ServerScope.local, "C:/owned/repo/", api)
+    try {
+      await Promise.all([client.fetchQuery(raw), client.fetchQuery(canonical)])
+      expect(calls).toHaveLength(1)
+      expect(raw.queryKey).toEqual(canonical.queryKey)
+      const foreign = loadAgentsQuery("other-server" as ServerScope, "C:/owned/repo", api)
+      expect(foreign.queryKey).not.toEqual(raw.queryKey)
+    } finally {
+      client.clear()
+    }
   })
 
   test("loads commands from the current location-scoped endpoint", async () => {

@@ -1,7 +1,7 @@
 # Arforge 私人产品运行基线
 
 状态日期：2026-07-27  
-唯一产品主线：`E:\Arforge-Agent`
+唯一产品主线：`<arforge-checkout>`
 
 ## 1. 已确认的运行边界
 
@@ -37,14 +37,14 @@
 开发桌面端：
 
 ```powershell
-E:\Arforge-Agent\.tools\bun-1.3.14\bun.exe run dev:desktop
+<arforge-checkout>\.tools\bun-1.3.14\bun.exe run dev:desktop
 ```
 
 CLI：
 
 ```powershell
-E:\Arforge-Agent\.tools\bun-1.3.14\bun.exe --conditions=browser `
-  E:\Arforge-Agent\packages\arforge\src\index.ts
+<arforge-checkout>\.tools\bun-1.3.14\bun.exe --conditions=browser `
+  <arforge-checkout>\packages\arforge\src\index.ts
 ```
 
 这两个入口共用用户私有配置和 PostgreSQL，不再要求参考工程存在。

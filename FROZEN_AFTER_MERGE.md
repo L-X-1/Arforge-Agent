@@ -2,7 +2,7 @@
 
 原冻结决定已由所有者在 2026-07-27 的新指令明确撤销。
 
-自该指令起，本仓库 `E:\Arforge-Agent` 是唯一融合开发主线，作用是：
+自该指令起，本仓库 `<arforge-checkout>` 是唯一融合开发主线，作用是：
 
 - 保留 Python 特色能力及其测试证据；
 - 承载统一的 TypeScript Core、Server、CLI、App 和 Desktop；

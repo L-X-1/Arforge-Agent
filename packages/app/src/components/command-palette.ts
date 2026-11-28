@@ -74,11 +74,15 @@ export function createCommandPaletteFileOpener(onOpenFile?: (path: string) => vo
     if (!view().reviewPanel.opened()) view().reviewPanel.open()
     layout.fileTree.setTab("all")
     onOpenFile?.(path)
-    tabs().setActive(value)
+    tabs().setActive(value, { revealFile: true })
   }
 }
 
-export function createCommandPaletteModel(props: { filesOnly?: () => boolean; onOpenFile?: (path: string) => void }) {
+export function createCommandPaletteModel(props: {
+  filesOnly?: () => boolean
+  onOpenFile?: (path: string) => void
+  throwOnSearchError?: boolean
+}) {
   const command = useCommand()
   const global = useGlobal()
   const language = useLanguage()
@@ -149,6 +153,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
     load: (search, signal) => serverSDK.api.session.list({ parentID: null, search, limit: 50 }, { signal }),
     untitled: () => language.t("command.session.new"),
     category: () => language.t("command.category.session"),
+    throwOnError: props.throwOnSearchError,
   })
 
   const highlight = (item: CommandPaletteEntry | undefined) => {
@@ -223,6 +228,7 @@ export function createServerSessionEntries(props: {
   load: (search: string, signal: AbortSignal) => Promise<{ data: SessionInfo[] }>
   untitled: () => string
   category: () => string
+  throwOnError?: boolean
 }) {
   let abort: AbortController | undefined
 
@@ -276,6 +282,9 @@ export function createServerSessionEntries(props: {
             }
           }),
       )
-      .catch(() => [] as CommandPaletteEntry[])
+      .catch((error) => {
+        if (!current.signal.aborted && props.throwOnError) throw error
+        return []
+      })
   }
 }

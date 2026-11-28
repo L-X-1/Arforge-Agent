@@ -21,6 +21,7 @@ export function HomeProjects(props: {
       homedir={props.projects.project.homedir}
       serverHealth={props.projects.server.health}
       projectsForServer={props.projects.server.projects}
+      recentlyClosedForServer={props.projects.server.recentlyClosed}
       collapsed={props.projects.server.collapsed}
       canDefaultServer={props.projects.server.canDefault}
       defaultServerKey={props.projects.server.defaultKey}
@@ -46,10 +47,7 @@ export function HomeProjects(props: {
         props.onOpenSessions()
         props.projects.project.select(server, directory)
       }}
-      onAddProjects={(server, directories) => {
-        props.onOpenSessions()
-        props.projects.project.add(server, directories)
-      }}
+      onReopenProject={(server, directory) => props.projects.project.reopen(server, directory, props.onOpenSessions)}
       onOpenProjectNewSession={(server, directory) => {
         props.onOpenSessions()
         props.projects.project.openNewSession(server, directory)

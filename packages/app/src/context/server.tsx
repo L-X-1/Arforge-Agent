@@ -1,3 +1,6 @@
+import { textDocumentCloseGuard } from "@/components/preview/text-document-close-guard"
+import { useLanguage as useTextDraftLanguage } from "./language"
+import { usePlatform } from "./platform"
 import { createSimpleContext } from "@arforge-ai/ui/context"
 import { type Accessor, batch, createMemo } from "solid-js"
 import { createStore, type SetStoreFunction, type Store } from "solid-js/store"
@@ -13,10 +16,10 @@ type ServerProjectState = {
   recentlyClosed: Record<string, string[]>
 }
 const HEALTH_POLL_INTERVAL_MS = 10_000
-// The store retains more history than is displayed. Consumers filter recently closed entries
-// against the live project list (dropping deleted projects) and then cap the visible count via
-// RECENTLY_CLOSED_DISPLAY_LIMIT. Retaining extra history ensures entries that are temporarily
-// filtered out do not evict still-visible ones from the persisted store.
+// Scoped close history is retained even when optional project metadata is absent.
+// Consumers cap the visible count via RECENTLY_CLOSED_DISPLAY_LIMIT and enrich when
+// metadata is available. A history entry does not guarantee the directory still exists.
+// Extra history keeps older entries available as more recent projects are reopened.
 const RECENTLY_CLOSED_HISTORY_LIMIT = 16
 export const RECENTLY_CLOSED_DISPLAY_LIMIT = 5
 
@@ -282,15 +285,20 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const [state, setState] = createStore({
       active: props.defaultServer,
     })
+    const textDraftLanguage = useTextDraftLanguage()
+    const persistenceScope = usePlatform().persistenceScope
+    const confirmServerChange = () => textDocumentCloseGuard.confirm({ persistenceScope }, textDraftLanguage.locale().startsWith("zh"), true)
 
     function setActive(input: ServerConnection.Key) {
-      if (state.active !== input) setState("active", input)
+      if (state.active === input || !confirmServerChange()) return
+      setState("active", input)
     }
 
     function add(input: ServerConnection.Http) {
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
       const conn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
+      if (state.active !== ServerConnection.key(conn) && !confirmServerChange()) return
       return batch(() => {
         const existing = store.list.findIndex((x) => url(x) === url_)
         if (existing !== -1) {
@@ -304,6 +312,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     }
 
     function remove(key: ServerConnection.Key) {
+      if (!textDocumentCloseGuard.confirm({ persistenceScope, scope: state.active === key ? undefined : scope(key) }, textDraftLanguage.locale().startsWith("zh"), true)) return
       const next = nextServerAfterRemoval(allServers(), key, props.defaultServer)
       const list = store.list.filter((x) => url(x) !== key)
       batch(() => {

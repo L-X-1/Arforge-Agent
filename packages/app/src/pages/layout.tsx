@@ -1,3 +1,4 @@
+import { ProjectID } from "@arforge-ai/schema/project-id"
 import {
   createEffect,
   createMemo,
@@ -12,10 +13,10 @@ import {
   type Accessor,
 } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import { useNavigate, useParams } from "@solidjs/router"
+import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useLayout, LocalProject } from "@/context/layout"
 import { useServerSync } from "@/context/server-sync"
-import { Persist, persisted } from "@/utils/persist"
+import { Persist, persisted, principalStorage } from "@/utils/persist"
 import { base64Encode } from "@arforge-ai/core/util/encode"
 import { decode64 } from "@/utils/base64"
 import { ResizeHandle } from "@arforge-ai/ui/resize-handle"
@@ -39,7 +40,7 @@ import { toaster } from "@arforge-ai/ui/toast"
 import { setV2Toast, showToast, ToastRegion } from "@/utils/toast"
 import { feedbackUrl } from "@/utils/external-links"
 import { useServerSDK } from "@/context/server-sdk"
-import { normalizeProjectInfo } from "@/context/global-sync/utils"
+import { resolveProjectMetadataID, updateProjectMetadata } from "@/context/project-metadata"
 import { clearWorkspaceTerminals } from "@/context/terminal"
 import { pickSessionCacheEvictions } from "@/context/global-sync/session-cache"
 import { useNotification } from "@/context/notification"
@@ -53,6 +54,13 @@ import { Worktree as WorktreeState } from "@/utils/worktree"
 import { setSessionHandoff } from "@/pages/session/handoff"
 import { SessionRouteKey, SessionStateKey } from "@/utils/server-scope"
 import { listAllSessions } from "@/utils/session"
+import {
+  beginControlOperation,
+  runControlOperationToCompletion,
+  type CompletedWorktree,
+} from "@/utils/control-operation-intent"
+import { showControlOperationStatusNotice } from "@/utils/control-operation-notice"
+import { sessionIDFromRoutePath, settingsRoute } from "@/components/settings-dialog-context"
 
 import { useDialog } from "@arforge-ai/ui/context/dialog"
 import { useTheme, type ColorScheme } from "@arforge-ai/ui/theme/context"
@@ -65,6 +73,7 @@ import { useDirectoryPicker } from "@/components/directory-picker"
 import { ServerConnection, useServer } from "@/context/server"
 import { useLanguage, type Locale } from "@/context/language"
 import { pathKey } from "@/utils/path-key"
+import { activeDraftID } from "@/pages/home-compose/home-draft-state"
 import {
   displayName,
   effectiveWorkspaceOrder,
@@ -173,12 +182,21 @@ export default function LegacyLayout(props: ParentProps) {
   const layout = useLayout()
   const layoutReady = createMemo(() => layout.ready())
   const platform = usePlatform()
+  const controlOptions = { storage: principalStorage(platform) }
   const pickDirectory = useDirectoryPicker()
   const settings = useSettings()
   const server = useServer()
   const notification = useNotification()
   const permission = usePermission()
   const navigate = useNavigate()
+  const routeLocation = useLocation()
+  const embeddedCompatibilityDraft = createMemo(
+    () =>
+      settings.general.newLayoutDesigns() &&
+      !!params.dir &&
+      !params.id &&
+      !!activeDraftID(routeLocation.pathname, routeLocation.search),
+  )
   setNavigate(navigate)
   const providers = useProviders()
   const dialog = useDialog()
@@ -1283,15 +1301,21 @@ export default function LegacyLayout(props: ParentProps) {
   function openSettings(defaultValue?: string) {
     const run = ++dialogRun
     if (settings.general.newLayoutDesigns()) {
-      void import("@/components/settings-v2").then((module) => {
-        if (dialogDead || dialogRun !== run) return
-        dialog.show(() => <module.DialogSettings defaultValue={defaultValue} permission={permission} />)
-      })
+      const origin = routeLocation.pathname + routeLocation.search
+      let target = routeLocation.pathname === "/settings"
+        ? origin
+        : settingsRoute(sessionIDFromRoutePath(routeLocation.pathname), origin)
+      if (defaultValue) {
+        const query = new URLSearchParams(target.split("?")[1])
+        query.set("tab", defaultValue)
+        target = `/settings?${query}`
+      }
+      navigate(target)
       return
     }
-    void import("@/components/dialog-settings").then((module) => {
+    void import("@/components/settings-v2").then((module) => {
       if (dialogDead || dialogRun !== run) return
-      dialog.show(() => <module.DialogSettings defaultValue={defaultValue} />)
+      dialog.show(() => <module.DialogSettings defaultValue={defaultValue} permission={permission} />)
     })
   }
 
@@ -1470,16 +1494,19 @@ export default function LegacyLayout(props: ParentProps) {
     const current = displayName(project)
     if (next === current) return
     const name = next === getFilename(project.worktree) ? "" : next
+    const origin = layout.projects.captureMetadata(project)
+    if (!origin) return
+    const currentOrigin = () => !dialogDead && origin.current()
+    const request = { ...origin, current: currentOrigin }
+    const id = request.id ?? (await resolveProjectMetadataID(request))
+    if (!id || !currentOrigin()) return
 
-    if (project.id && project.id !== "global") {
-      const result = await serverSDK().api.project.update({ projectID: project.id, name })
-      serverSync().set("project", (items) =>
-        items.map((item) => (item.id === result.id ? normalizeProjectInfo(result) : item)),
-      )
+    if (!ProjectID.isGlobal(id)) {
+      await updateProjectMetadata({ ...request, id }, { name })
       return
     }
 
-    serverSync().project.meta(project.worktree, { name })
+    origin.sync.project.meta(origin.worktree, { name })
   }
 
   const renameWorkspace = (directory: string, next: string, projectId?: string, branch?: string) => {
@@ -1526,9 +1553,11 @@ export default function LegacyLayout(props: ParentProps) {
   }
 
   const showEditProjectDialog = (conn: ServerConnection.Any, project: LocalProject) => {
+    const origin = layout.projects.captureMetadata(project)
+    if (!origin?.current()) return
     const run = ++dialogRun
     void import("@/components/dialog-edit-project").then((x) => {
-      if (dialogDead || dialogRun !== run) return
+      if (dialogDead || dialogRun !== run || !origin.current()) return
       dialog.show(() => <x.DialogEditProject server={conn} project={project} />)
     })
   }
@@ -1558,6 +1587,8 @@ export default function LegacyLayout(props: ParentProps) {
   const deleteWorkspace = async (root: string, directory: string, leaveDeletedWorkspace = false) => {
     if (directory === root) return
 
+    const controlSDK = serverSDK()
+
     const current = currentDir()
     const currentKey = pathKey(current)
     const deletedKey = pathKey(directory)
@@ -1568,20 +1599,49 @@ export default function LegacyLayout(props: ParentProps) {
 
     setBusy(directory, true)
 
-    const result = await serverSDK()
-      .client.worktree.remove({ directory: root, worktreeRemoveInput: { directory } })
-      .then((x) => x.data)
+    const operation = await beginControlOperation(
+      {
+        server: controlSDK.scope,
+        project: root,
+        location: root,
+        kind: "worktree.remove",
+        input: { directory },
+      },
+      controlOptions,
+    )
+      .then((intent) =>
+        runControlOperationToCompletion<true>(
+          intent,
+          (requestID) =>
+            controlSDK.client.worktree
+              .remove({
+                directory: root,
+                worktreeRemoveControlInput: { directory, requestID },
+              })
+              .then((x) => x.data),
+          ({ requestID, operation, location }) =>
+            controlSDK.client.experimental.controlOperation
+              .status({ requestID, directory: location, operation })
+              .then((x) => x.data),
+          controlOptions,
+        ),
+      )
       .catch((err) => {
         showToast({
           title: language.t("workspace.delete.failed.title"),
           description: errorMessage(err, language.t("common.requestFailed")),
         })
-        return false
+        return undefined
       })
 
     setBusy(directory, false)
 
-    if (!result) return
+    if (!operation) return
+    if (operation.state === "status") {
+      showControlOperationStatusNotice(operation.status, (key) => language.t(key))
+      return
+    }
+    if (!operation.value) return
 
     if (pathKey(store.lastProjectSession[root]?.directory ?? "") === pathKey(directory)) {
       clearLastProjectSession(root)
@@ -1617,6 +1677,7 @@ export default function LegacyLayout(props: ParentProps) {
 
   const resetWorkspace = async (root: string, directory: string) => {
     if (directory === root) return
+    const controlSDK = serverSDK()
     setBusy(directory, true)
 
     const progress = showToast({
@@ -1626,41 +1687,78 @@ export default function LegacyLayout(props: ParentProps) {
     })
     const dismiss = () => toaster.dismiss(progress)
 
-    const sessions = await listAllSessions(serverSDK().api.session, { directory, order: "desc" }).catch(() => [])
+    const sessions = await listAllSessions(controlSDK.api.session, { directory, order: "desc" }).catch(() => [])
 
-    clearWorkspaceTerminals(
-      directory,
-      sessions.map((s) => s.id),
-      platform,
-      serverSDK().scope,
+    const operation = await beginControlOperation(
+      {
+        server: controlSDK.scope,
+        project: root,
+        location: root,
+        kind: "worktree.reset",
+        input: { directory },
+      },
+      controlOptions,
     )
-    await serverSDK()
-      .client.instance.dispose({ directory })
-      .catch(() => undefined)
-
-    const result = await serverSDK()
-      .client.worktree.reset({ directory: root, worktreeResetInput: { directory } })
-      .then((x) => x.data)
+      .then((intent) =>
+        runControlOperationToCompletion<true>(
+          intent,
+          (requestID) =>
+            controlSDK.client.worktree
+              .reset({
+                directory: root,
+                worktreeResetControlInput: { directory, requestID },
+              })
+              .then((x) => x.data),
+          ({ requestID, operation, location }) =>
+            controlSDK.client.experimental.controlOperation
+              .status({ requestID, directory: location, operation })
+              .then((x) => x.data),
+          controlOptions,
+        ),
+      )
       .catch((err) => {
         showToast({
           title: language.t("workspace.reset.failed.title"),
           description: errorMessage(err, language.t("common.requestFailed")),
         })
-        return false
+        return undefined
       })
 
-    if (!result) {
+    if (!operation) {
+      setBusy(directory, false)
+      dismiss()
+      return
+    }
+    if (operation.state === "status") {
+      setBusy(directory, false)
+      dismiss()
+      showControlOperationStatusNotice(operation.status, (key) => language.t(key))
+      return
+    }
+    if (!operation.value) {
       setBusy(directory, false)
       dismiss()
       return
     }
 
+    // These local/UI effects must happen only after the control-plane action
+    // was explicitly approved and the server-side reset settled. The server
+    // disposes the loaded worktree inside the authorized Gateway body before
+    // Git mutates it; this post-success cleanup only reconciles the desktop.
+    clearWorkspaceTerminals(
+      directory,
+      sessions.map((s) => s.id),
+      platform,
+      controlSDK.scope,
+    )
+    await controlSDK.client.instance.dispose({ directory }).catch(() => undefined)
+
     await Promise.all(
       sessions
         .filter((session) => session.time.archived === undefined)
         .map((session) =>
-          serverSDK()
-            .api.session.archive({ sessionID: session.id, directory: session.directory })
+          controlSDK.api.session
+            .archive({ sessionID: session.id, directory: session.directory })
             .catch(() => undefined),
         ),
     )
@@ -1999,9 +2097,34 @@ export default function LegacyLayout(props: ParentProps) {
       pathKey(project.worktree),
       async () => {
         clearSidebarHoverState()
-        const created = await serverSDK()
-          .client.worktree.create({ directory: project.worktree })
-          .then((x) => x.data)
+        const controlSDK = serverSDK()
+        const operation = await beginControlOperation(
+          {
+            server: controlSDK.scope,
+            project: project.worktree,
+            location: project.worktree,
+            kind: "worktree.create",
+            input: {},
+          },
+          controlOptions,
+        )
+          .then((intent) =>
+            runControlOperationToCompletion<CompletedWorktree>(
+              intent,
+              (requestID) =>
+                controlSDK.client.worktree
+                  .create({
+                    directory: project.worktree,
+                    worktreeCreateControlInput: { requestID },
+                  })
+                  .then((x) => x.data),
+              ({ requestID, operation, location }) =>
+                controlSDK.client.experimental.controlOperation
+                  .status({ requestID, directory: location, operation })
+                  .then((x) => x.data),
+              controlOptions,
+            ),
+          )
           .catch((err) => {
             showToast({
               title: language.t("workspace.create.failed.title"),
@@ -2010,6 +2133,12 @@ export default function LegacyLayout(props: ParentProps) {
             return undefined
           })
 
+        if (!operation) return
+        if (operation.state === "status") {
+          showControlOperationStatusNotice(operation.status, (key) => language.t(key))
+          return
+        }
+        const created = operation.value
         if (!created?.directory) return
 
         setWorkspaceName(
@@ -2024,7 +2153,7 @@ export default function LegacyLayout(props: ParentProps) {
         const root = pathKey(local)
 
         setBusy(created.directory, true)
-        WorktreeState.pending(serverSDK().scope, created.directory)
+        WorktreeState.pending(controlSDK.scope, created.directory)
         setProjectWorkspaceExpanded(local, created.directory, true)
         setStore("workspaceOrder", project.worktree, (prev) => {
           const existing = prev ?? []
@@ -2882,16 +3011,19 @@ export default function LegacyLayout(props: ParentProps) {
     <div
       data-arforge-atmosphere
       class="relative flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      classList={{ "w-full": embeddedCompatibilityDraft() }}
     >
       {autoselecting() ?? ""}
-      <Titlebar
-        update={titlebarUpdate}
-        debugTools={
-          debugToolsEnabled
-            ? { visible: state.debugTools, toggle: () => setState("debugTools", (value) => !value) }
-            : undefined
-        }
-      />
+      <Show when={!embeddedCompatibilityDraft()}>
+        <Titlebar
+          update={titlebarUpdate}
+          debugTools={
+            debugToolsEnabled
+              ? { visible: state.debugTools, toggle: () => setState("debugTools", (value) => !value) }
+              : undefined
+          }
+        />
+      </Show>
       <Show when={updateVersion() !== undefined}>
         <UpdateAvailableToast version={updateVersion() ?? ""} install={installUpdate} language={language} />
       </Show>

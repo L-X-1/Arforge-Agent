@@ -1,7 +1,7 @@
 export * as ScheduledPromptV2 from "./scheduled-prompt"
 
-import { and, asc, count, eq, isNull, lt, lte, or } from "drizzle-orm"
-import { Context, DateTime, Effect, Layer, Schedule, Schema } from "effect"
+import { and, asc, count, eq, gt, isNull, lt, lte, or } from "drizzle-orm"
+import { Cause, Context, DateTime, Effect, Layer, Schedule, Schema } from "effect"
 import { ScheduledPrompt } from "@arforge-ai/schema/scheduled-prompt"
 import { PromptInput } from "@arforge-ai/schema/prompt-input"
 import { SessionMessage } from "@arforge-ai/schema/session-message"
@@ -10,7 +10,11 @@ import { makeGlobalNode } from "./effect/app-node"
 import { SessionV2 } from "./session"
 import { ScheduledPromptTable } from "./session/sql"
 import { CronSchedule } from "./scheduled-prompt/cron"
+import { canRunMissedScheduledPrompt, canRunScheduledPromptNow } from "./scheduled-prompt/eligibility"
+import { InvalidTimezoneError, JitterRange, Lifetime, jitter, nextRunWithinLifetime, requireOccurrence, validateTimezone } from "./scheduled-prompt/timing"
 import { PositiveInt } from "./schema"
+
+export { InvalidTimezoneError }
 
 export const ID = ScheduledPrompt.ID
 export type ID = ScheduledPrompt.ID
@@ -27,7 +31,6 @@ export type Info = ScheduledPrompt.Info
 export const InvalidCronError = CronSchedule.InvalidCronError
 export type InvalidCronError = CronSchedule.InvalidCronError
 
-const Lifetime = 7 * 24 * 60 * 60 * 1_000
 const LeaseDuration = 30_000
 const MaximumPerSession = 64
 
@@ -72,10 +75,17 @@ export interface Interface {
     readonly sessionID: SessionV2.ID
     readonly name: Name
     readonly cron: Cron
+    readonly timezone?: ScheduledPrompt.Timezone
     readonly prompt: Prompt
     readonly recurring?: boolean
     readonly durable?: boolean
-  }) => Effect.Effect<Info, InvalidCronError | LimitError | NameConflictError | SessionV2.NotFoundError>
+  }) => Effect.Effect<Info, InvalidCronError | InvalidTimezoneError | LimitError | NameConflictError | SessionV2.NotFoundError>
+  readonly preview: (input: {
+    readonly sessionID: SessionV2.ID
+    readonly scheduleID?: ID
+    readonly cron: Cron
+    readonly timezone?: ScheduledPrompt.Timezone
+  }) => Effect.Effect<ScheduledPrompt.Preview, InvalidCronError | InvalidTimezoneError | NotFoundError | SessionV2.NotFoundError>
   readonly list: (sessionID: SessionV2.ID) => Effect.Effect<ReadonlyArray<Info>, SessionV2.NotFoundError>
   readonly get: (input: {
     readonly sessionID: SessionV2.ID
@@ -87,12 +97,14 @@ export interface Interface {
     readonly expectedRevision: number
     readonly name?: Name
     readonly cron?: Cron
+    readonly timezone?: ScheduledPrompt.Timezone
     readonly prompt?: Prompt
     readonly enabled?: boolean
     readonly recurring?: boolean
   }) => Effect.Effect<
     Info,
     | InvalidCronError
+    | InvalidTimezoneError
     | InvalidStateError
     | NameConflictError
     | NotFoundError
@@ -133,7 +145,7 @@ export interface Interface {
     | StaleRevisionError
   >
   readonly tick: (now?: number) => Effect.Effect<void>
-  readonly recover: (now?: number) => Effect.Effect<void>
+  readonly recover: (now?: number, options?: { readonly preserveSchedulesCreatedSince?: number }) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@arforge/v2/ScheduledPrompt") {}
@@ -144,7 +156,6 @@ const layer = Layer.effect(
     const database = yield* Database.Service
     const { db } = database
     const sessions = yield* SessionV2.Service
-    const owner = `${process.pid}:${crypto.randomUUID()}`
 
     const lookup = Effect.fn("ScheduledPrompt.lookup")(function* (input: {
       readonly sessionID: SessionV2.ID
@@ -180,18 +191,33 @@ const layer = Layer.effect(
       return rows.map(fromRow)
     })
 
-    const create = Effect.fn("ScheduledPrompt.create")(function* (input: {
-      readonly sessionID: SessionV2.ID
-      readonly name: Name
-      readonly cron: Cron
-      readonly prompt: Prompt
-      readonly recurring?: boolean
-      readonly durable?: boolean
-    }) {
+    const preview = Effect.fn("ScheduledPrompt.preview")(function* (input: Parameters<Interface["preview"]>[0]) {
       yield* sessions.get(input.sessionID)
+      const current = input.scheduleID
+        ? yield* lookup({ sessionID: input.sessionID, scheduleID: input.scheduleID })
+        : undefined
+      const timezone = input.timezone ?? current?.timezone ?? undefined
+      yield* validateTimezone(timezone)
+      const now = Date.now()
+      const matchedAt = yield* requireOccurrence(
+        input.cron,
+        now,
+        (current?.expires ?? now + Lifetime) - (current ? jitter(current.id) : JitterRange - 1),
+        timezone,
+      )
+      return {
+        matchedAt: DateTime.makeUnsafe(matchedAt),
+        effectiveTimezone: timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }
+    })
+
+    const create = Effect.fn("ScheduledPrompt.create")(function* (input: Parameters<Interface["create"]>[0]) {
+      yield* sessions.get(input.sessionID)
+      yield* validateTimezone(input.timezone)
       const now = Date.now()
       const id = ID.create()
-      const nextRun = yield* nextRunEffect(input.cron, now, id, now + Lifetime)
+      const offset = jitter(id)
+      const nextRun = (yield* requireOccurrence(input.cron, now, now + Lifetime - offset, input.timezone)) + offset
       const row = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
@@ -217,6 +243,7 @@ const layer = Layer.effect(
                 session_id: input.sessionID,
                 name: input.name,
                 cron: input.cron,
+                timezone: input.timezone,
                 prompt: input.prompt,
                 recurring: input.recurring === true,
                 durable: input.durable !== false,
@@ -233,16 +260,7 @@ const layer = Layer.effect(
       return fromRow(row)
     })
 
-    const update = Effect.fn("ScheduledPrompt.update")(function* (input: {
-      readonly sessionID: SessionV2.ID
-      readonly scheduleID: ID
-      readonly expectedRevision: number
-      readonly name?: Name
-      readonly cron?: Cron
-      readonly prompt?: Prompt
-      readonly enabled?: boolean
-      readonly recurring?: boolean
-    }) {
+    const update = Effect.fn("ScheduledPrompt.update")(function* (input: Parameters<Interface["update"]>[0]) {
       yield* sessions.get(input.sessionID)
       const current = yield* lookup(input)
       if (current.revision !== input.expectedRevision)
@@ -268,21 +286,25 @@ const layer = Layer.effect(
       }
       const now = Date.now()
       const cron = input.cron ?? current.cron
+      const timezone = input.timezone ?? current.timezone ?? undefined
+      yield* validateTimezone(timezone)
+      const offset = jitter(current.id)
       const nextRun =
-        input.cron === undefined
-          ? current.next_run
-          : yield* nextRunEffect(Cron.make(cron), now, current.id, current.expires)
+        input.cron !== undefined || timezone !== (current.timezone ?? undefined)
+          ? (yield* requireOccurrence(cron, now, current.expires - offset, timezone)) + offset
+          : current.next_run
       const enabled = input.enabled ?? current.enabled
       const updated = yield* db
         .update(ScheduledPromptTable)
         .set({
           name: input.name,
           cron: input.cron,
+          timezone: input.timezone,
           prompt: input.prompt,
           enabled,
           recurring: input.recurring,
           status: enabled ? "scheduled" : current.status,
-          next_run: enabled ? nextRun : current.next_run,
+          next_run: nextRun,
           last_error: "",
           revision: current.revision + 1,
         })
@@ -291,17 +313,22 @@ const layer = Layer.effect(
             eq(ScheduledPromptTable.id, input.scheduleID),
             eq(ScheduledPromptTable.session_id, input.sessionID),
             eq(ScheduledPromptTable.revision, input.expectedRevision),
+            eq(ScheduledPromptTable.status, current.status),
           ),
         )
         .returning()
         .get()
         .pipe(Effect.orDie)
-      if (!updated)
+      if (!updated) {
+        const latest = yield* lookup(input)
+        if (latest.revision === input.expectedRevision)
+          return yield* new InvalidStateError({ scheduleID: input.scheduleID, status: latest.status, action: "update" })
         return yield* new StaleRevisionError({
           scheduleID: input.scheduleID,
           expectedRevision: input.expectedRevision,
-          actualRevision: current.revision + 1,
+          actualRevision: latest.revision,
         })
+      }
       return fromRow(updated)
     })
 
@@ -340,6 +367,7 @@ const layer = Layer.effect(
 
     const dispatch = Effect.fn("ScheduledPrompt.dispatch")(function* (
       row: typeof ScheduledPromptTable.$inferSelect,
+      claimID: string,
       mode: "due" | "missed" | "explicit",
       now = Date.now(),
     ) {
@@ -349,19 +377,19 @@ const layer = Layer.effect(
         return yield* new InvalidStateError({ scheduleID: row.id, status: row.status, action: mode })
       if (mode === "missed" && row.status !== "missed")
         return yield* new InvalidStateError({ scheduleID: row.id, status: row.status, action: "run missed" })
-      if (mode !== "missed" && !["scheduled", "failed"].includes(row.status))
+      if (mode !== "missed" && !canRunScheduledPromptNow(row.status))
         return yield* new InvalidStateError({ scheduleID: row.id, status: row.status, action: "run" })
 
+      const next =
+        row.recurring && now < row.expires
+          ? yield* nextRunWithinLifetime(Cron.make(row.cron), now, row.id, row.expires, row.timezone ?? undefined)
+          : undefined
       yield* sessions.prompt({
         id: SessionMessage.ID.make(`msg_scheduled_${row.id}_${row.revision}`),
         sessionID: row.session_id,
         prompt: PromptInput.Prompt.make({ text: row.prompt }),
         delivery: "queue",
-      })
-      const next =
-        row.recurring && now < row.expires
-          ? yield* nextRunEffect(Cron.make(row.cron), now, row.id, row.expires)
-          : undefined
+      }).pipe(Effect.catchTag("SessionExecution.OperationError", () => Effect.fail(new InvalidStateError({ scheduleID: row.id, status: row.status, action: "run" }))))
       const status: Status = next === undefined ? "completed" : "scheduled"
       const updated = yield* db
         .update(ScheduledPromptTable)
@@ -374,16 +402,27 @@ const layer = Layer.effect(
           lease_until: null,
           revision: row.revision + 1,
         })
-        .where(and(eq(ScheduledPromptTable.id, row.id), eq(ScheduledPromptTable.revision, row.revision)))
+        .where(
+          and(
+            eq(ScheduledPromptTable.id, row.id),
+            eq(ScheduledPromptTable.revision, row.revision),
+            eq(ScheduledPromptTable.status, "running"),
+            eq(ScheduledPromptTable.lease_owner, claimID),
+          ),
+        )
         .returning()
         .get()
         .pipe(Effect.orDie)
-      if (!updated)
+      if (!updated) {
+        const current = yield* lookup({ sessionID: row.session_id, scheduleID: row.id })
+        if (current.revision === row.revision)
+          return yield* new InvalidStateError({ scheduleID: row.id, status: current.status, action: "settle an expired claim" })
         return yield* new StaleRevisionError({
           scheduleID: row.id,
           expectedRevision: row.revision,
-          actualRevision: row.revision + 1,
+          actualRevision: current.revision,
         })
+      }
       return fromRow(updated)
     })
 
@@ -391,9 +430,10 @@ const layer = Layer.effect(
       row: typeof ScheduledPromptTable.$inferSelect,
       now = Date.now(),
     ) {
-      return yield* db
+      const claimID = crypto.randomUUID()
+      const claimed = yield* db
         .update(ScheduledPromptTable)
-        .set({ status: "running", lease_owner: owner, lease_until: now + LeaseDuration })
+        .set({ status: "running", lease_owner: claimID, lease_until: now + LeaseDuration })
         .where(
           and(
             eq(ScheduledPromptTable.id, row.id),
@@ -402,13 +442,15 @@ const layer = Layer.effect(
             or(isNull(ScheduledPromptTable.lease_until), lt(ScheduledPromptTable.lease_until, now)),
           ),
         )
-        .returning()
+        .returning({ id: ScheduledPromptTable.id })
         .get()
         .pipe(Effect.orDie)
+      return claimed ? claimID : undefined
     })
 
     const restoreClaim = Effect.fn("ScheduledPrompt.restoreClaim")(function* (
       row: typeof ScheduledPromptTable.$inferSelect,
+      claimID: string,
       error: unknown,
     ) {
       const status: Status = error instanceof SessionV2.BusyError ? row.status : "failed"
@@ -425,27 +467,36 @@ const layer = Layer.effect(
             eq(ScheduledPromptTable.id, row.id),
             eq(ScheduledPromptTable.revision, row.revision),
             eq(ScheduledPromptTable.status, "running"),
-            eq(ScheduledPromptTable.lease_owner, owner),
+            eq(ScheduledPromptTable.lease_owner, claimID),
           ),
         )
         .run()
         .pipe(Effect.orDie)
     })
 
+    const dispatchClaim = (
+      row: typeof ScheduledPromptTable.$inferSelect,
+      claimID: string,
+      mode: "due" | "missed" | "explicit",
+      now?: number,
+    ) => dispatch(row, claimID, mode, now).pipe(
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.void : restoreClaim(row, claimID, Cause.squash(cause)),
+      ),
+    )
+
     const runClaimed = Effect.fn("ScheduledPrompt.runClaimed")(function* (
       row: typeof ScheduledPromptTable.$inferSelect,
       mode: "missed" | "explicit",
     ) {
-      const claimed = yield* tryClaim(row)
-      if (!claimed)
+      const claimID = yield* tryClaim(row)
+      if (!claimID)
         return yield* new InvalidStateError({
           scheduleID: row.id,
           status: row.status,
           action: `${mode} concurrently`,
         })
-      return yield* dispatch({ ...claimed, status: row.status }, mode).pipe(
-        Effect.catch((error) => restoreClaim(row, error).pipe(Effect.andThen(Effect.fail(error)))),
-      )
+      return yield* dispatchClaim(row, claimID, mode)
     })
 
     const runMissed = Effect.fn("ScheduledPrompt.runMissed")(function* (input: {
@@ -464,7 +515,7 @@ const layer = Layer.effect(
       // Reject an inapplicable missed-run request before acquiring the lease.
       // Otherwise the claim is restored as `failed`, even though no execution
       // was attempted, and a conflict response silently corrupts schedule state.
-      if (row.status !== "missed")
+      if (!canRunMissedScheduledPrompt(row.status, row.enabled))
         return yield* new InvalidStateError({
           scheduleID: row.id,
           status: row.status,
@@ -486,26 +537,43 @@ const layer = Layer.effect(
           expectedRevision: input.expectedRevision,
           actualRevision: row.revision,
         })
+      if (!canRunScheduledPromptNow(row.status))
+        return yield* new InvalidStateError({ scheduleID: row.id, status: row.status, action: "run" })
       return yield* runClaimed(row, "explicit")
     })
 
-    const recover = Effect.fn("ScheduledPrompt.recover")(function* (now = Date.now()) {
-      yield* db.delete(ScheduledPromptTable).where(eq(ScheduledPromptTable.durable, false)).run().pipe(Effect.orDie)
-      yield* db
-        .update(ScheduledPromptTable)
+    const ownedSchedules = Effect.map(Database.CurrentPrincipal, (principal) => {
+      const { tenantID, userID } = principal ?? Database.DefaultLocalPrincipal
+      return and(eq(ScheduledPromptTable.tenant_id, tenantID), eq(ScheduledPromptTable.owner_user_id, userID))
+    })
+
+    const releaseExpiredClaims = (owner: ReturnType<typeof and>, now: number) =>
+      db.update(ScheduledPromptTable)
         .set({ status: "scheduled", lease_owner: null, lease_until: null })
-        .where(
-          and(
-            eq(ScheduledPromptTable.status, "running"),
-            or(isNull(ScheduledPromptTable.lease_until), lte(ScheduledPromptTable.lease_until, now)),
-          ),
-        )
+        .where(and(owner, eq(ScheduledPromptTable.status, "running"),
+          or(isNull(ScheduledPromptTable.lease_until), lte(ScheduledPromptTable.lease_until, now))))
         .run()
         .pipe(Effect.orDie)
+
+    const recover = Effect.fn("ScheduledPrompt.recover")(function* (
+      now = Date.now(),
+      options?: { readonly preserveSchedulesCreatedSince?: number },
+    ) {
+      const owner = yield* ownedSchedules
+      const createdBefore = options?.preserveSchedulesCreatedSince
+      yield* db
+        .delete(ScheduledPromptTable)
+        .where(and(owner, eq(ScheduledPromptTable.durable, false),
+          createdBefore === undefined ? undefined : lt(ScheduledPromptTable.time_created, createdBefore),
+          or(isNull(ScheduledPromptTable.lease_until), lte(ScheduledPromptTable.lease_until, now))))
+        .run()
+        .pipe(Effect.orDie)
+      yield* releaseExpiredClaims(owner, now)
       yield* db
         .update(ScheduledPromptTable)
         .set({ status: "expired", enabled: false, next_run: null, lease_owner: null, lease_until: null })
-        .where(lte(ScheduledPromptTable.expires, now))
+        .where(and(owner, lte(ScheduledPromptTable.expires, now),
+          or(isNull(ScheduledPromptTable.lease_until), lte(ScheduledPromptTable.lease_until, now))))
         .run()
         .pipe(Effect.orDie)
       yield* db
@@ -513,6 +581,7 @@ const layer = Layer.effect(
         .set({ status: "missed", lease_owner: null, lease_until: null })
         .where(
           and(
+            owner,
             eq(ScheduledPromptTable.recurring, false),
             eq(ScheduledPromptTable.status, "scheduled"),
             lte(ScheduledPromptTable.next_run, now),
@@ -523,14 +592,25 @@ const layer = Layer.effect(
     })
 
     const tick = Effect.fn("ScheduledPrompt.tick")(function* (now = Date.now()) {
+      const owner = yield* ownedSchedules
+      yield* releaseExpiredClaims(owner, now)
+      yield* db.update(ScheduledPromptTable)
+        .set({ status: "expired", enabled: false, next_run: null, last_error: "" })
+        .where(and(owner, lte(ScheduledPromptTable.expires, now),
+          or(eq(ScheduledPromptTable.status, "scheduled"), eq(ScheduledPromptTable.status, "missed"),
+            eq(ScheduledPromptTable.status, "failed"))))
+        .run()
+        .pipe(Effect.orDie)
       const due = yield* db
         .select()
         .from(ScheduledPromptTable)
         .where(
           and(
+            owner,
             eq(ScheduledPromptTable.enabled, true),
             eq(ScheduledPromptTable.status, "scheduled"),
             lte(ScheduledPromptTable.next_run, now),
+            gt(ScheduledPromptTable.expires, now),
             or(isNull(ScheduledPromptTable.lease_until), lt(ScheduledPromptTable.lease_until, now)),
           ),
         )
@@ -542,20 +622,30 @@ const layer = Layer.effect(
         due,
         (candidate) =>
           Effect.gen(function* () {
-            const claimed = yield* tryClaim(candidate, now)
-            if (!claimed) return
-            const runnable = { ...claimed, status: "scheduled" as const }
-            yield* dispatch(runnable, "due", now).pipe(Effect.catch((error) => restoreClaim(candidate, error)))
+            const claimID = yield* tryClaim(candidate, now)
+            if (!claimID) return
+            yield* dispatchClaim(candidate, claimID, "due", now).pipe(
+              Effect.catch(() => Effect.void),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logWarning("Scheduled prompt dispatch failed", { scheduleID: candidate.id, cause }),
+              ),
+            )
           }),
         { concurrency: 4, discard: true },
       )
     })
 
-    const service = Service.of({ create, list, get, update, delete: remove, runMissed, run, tick, recover })
+    const service = Service.of({ create, preview, list, get, update, delete: remove, runMissed, run, tick, recover })
     yield* recover()
     yield* tick().pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.logWarning("Scheduled prompt dispatcher tick failed", { cause }),
+      ),
       Effect.repeat(Schedule.spaced("1 second")),
-      Effect.catchCause((cause) => Effect.logError("scheduled prompt dispatcher stopped", { cause })),
       Effect.forkScoped({ startImmediately: true }),
     )
     return service
@@ -574,6 +664,7 @@ function fromRow(row: typeof ScheduledPromptTable.$inferSelect): Info {
     sessionID: row.session_id,
     name: row.name,
     cron: row.cron,
+    ...(row.timezone === null ? {} : { timezone: row.timezone }),
     prompt: row.prompt,
     recurring: row.recurring,
     durable: row.durable,
@@ -588,34 +679,6 @@ function fromRow(row: typeof ScheduledPromptTable.$inferSelect): Info {
       lastRun: row.last_run === null ? undefined : DateTime.makeUnsafe(row.last_run),
       expires: DateTime.makeUnsafe(row.expires),
     },
-  })
-}
-
-function jitter(id: ID) {
-  let hash = 2166136261
-  for (const character of id) {
-    hash ^= character.charCodeAt(0)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0) % 30_000
-}
-
-function nextRunEffect(expression: Cron, after: number, id: ID, expires: number) {
-  return Effect.try({
-    try: () => {
-      const base = CronSchedule.next(expression, after, expires)
-      const value = base + jitter(id)
-      if (value > expires)
-        throw new CronSchedule.InvalidCronError({
-          expression,
-          message: "Cron occurrence plus deterministic jitter exceeds the schedule lifetime.",
-        })
-      return value
-    },
-    catch: (error) =>
-      error instanceof CronSchedule.InvalidCronError
-        ? error
-        : new CronSchedule.InvalidCronError({ expression, message: "Invalid cron expression." }),
   })
 }
 

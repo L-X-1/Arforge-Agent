@@ -5,12 +5,18 @@ import { DockTray } from "@arforge-ai/ui/dock-surface"
 import { IconButton } from "@arforge-ai/ui/icon-button"
 import { useLanguage } from "@/context/language"
 
-export function SessionFollowupDock(props: {
-  items: { id: string; text: string }[]
+export type SessionFollowupDockProps = {
+  items: { id: string; text: string; admittedSeq?: number; editRevision?: string }[]
   sending?: string
-  onSend: (id: string) => void
+  disabled?: boolean
+  recovery?: { message: string; label?: string; loading: boolean; retry: () => void }
+  onSend?: (id: string) => void
+  onGuide?: (id: string, expectedAdmittedSeq: number, expectedEditRevision?: string) => void
   onEdit: (id: string) => void
-}) {
+  onDelete?: (id: string, expectedAdmittedSeq: number, expectedEditRevision?: string) => void
+}
+
+export function SessionFollowupDock(props: SessionFollowupDockProps) {
   const language = useLanguage()
   const [store, setStore] = createStore({
     collapsed: false,
@@ -24,6 +30,7 @@ export function SessionFollowupDock(props: {
     }),
   )
   const preview = createMemo(() => props.items[0]?.text ?? "")
+  const actionDisabled = () => props.disabled || !!props.sending
 
   return (
     <DockTray
@@ -75,30 +82,81 @@ export function SessionFollowupDock(props: {
         <div class="h-5" aria-hidden="true" />
       </Show>
 
-      <Show when={!store.collapsed}>
+      <Show when={!store.collapsed || total() === 0}>
         <div class="px-3 pb-7 flex flex-col gap-1.5 max-h-42 overflow-y-auto no-scrollbar">
+          <Show when={props.recovery}>
+            {(recovery) => (
+              <div class="flex items-center gap-2 py-1 text-12-regular text-text-weak" data-slot="followup-refresh">
+                <span class="min-w-0 flex-1" role="status">{recovery().message}</span>
+                <Button type="button" size="small" variant="ghost" disabled={recovery().loading} onClick={recovery().retry}>
+                  {recovery().label ?? language.t("controlCenter.m020")}
+                </Button>
+              </div>
+            )}
+          </Show>
           <For each={props.items}>
             {(item) => (
-              <div class="flex items-center gap-2 min-w-0 py-1">
+              <div class="flex items-center gap-2 min-w-0 py-1" aria-busy={props.sending === item.id}>
                 <span class="min-w-0 flex-1 truncate text-13-regular text-text-strong">{item.text}</span>
-                <Button
-                  size="small"
-                  variant="secondary"
-                  class="shrink-0"
-                  disabled={!!props.sending}
-                  onClick={() => props.onSend(item.id)}
+                <Show
+                  when={item.admittedSeq !== undefined && props.onGuide}
+                  fallback={
+                    <Show when={props.onSend}>
+                      {(send) => (
+                        <Button
+                          type="button"
+                          size="small"
+                          variant="secondary"
+                          class="shrink-0"
+                          disabled={actionDisabled()}
+                          onClick={() => send()(item.id)}
+                        >
+                          {language.t("session.followupDock.sendNow")}
+                        </Button>
+                      )}
+                    </Show>
+                  }
                 >
-                  {language.t("session.followupDock.sendNow")}
-                </Button>
+                  {(guide) => (
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="secondary"
+                      class="shrink-0"
+                      data-action="followup-guide"
+                      disabled={actionDisabled()}
+                      aria-label={language.t("session.followupDock.guide")}
+                      onClick={() => guide()(item.id, item.admittedSeq!, item.editRevision)}
+                    >
+                      {language.t("session.followupDock.guide")}
+                    </Button>
+                  )}
+                </Show>
                 <Button
+                  type="button"
                   size="small"
                   variant="ghost"
                   class="shrink-0"
-                  disabled={!!props.sending}
+                  disabled={actionDisabled()}
                   onClick={() => props.onEdit(item.id)}
                 >
                   {language.t("session.followupDock.edit")}
                 </Button>
+                <Show when={item.admittedSeq !== undefined && props.onDelete}>
+                  {(remove) => (
+                    <IconButton
+                      type="button"
+                      icon="trash"
+                      variant="ghost"
+                      size="small"
+                      class="shrink-0"
+                      data-action="followup-delete"
+                      aria-label={language.t("common.delete")}
+                      disabled={actionDisabled()}
+                      onClick={() => remove()(item.id, item.admittedSeq!, item.editRevision)}
+                    />
+                  )}
+                </Show>
               </div>
             )}
           </For>

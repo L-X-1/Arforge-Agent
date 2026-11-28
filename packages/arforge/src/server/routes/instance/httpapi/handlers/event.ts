@@ -2,6 +2,9 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { GlobalBus } from "@/bus/global"
 import { EventV2 } from "@arforge-ai/core/event"
+import { Database } from "@arforge-ai/core/database/database"
+import { AgentRuntime } from "@arforge-ai/schema/agent-runtime"
+import { SessionEvent } from "@arforge-ai/schema/session-event"
 import { Effect, Queue } from "effect"
 import * as Stream from "effect/Stream"
 import { HttpServerResponse } from "effect/unstable/http"
@@ -26,10 +29,20 @@ function eventResponse(events: EventV2.Interface) {
   return Effect.gen(function* () {
     const instance = yield* InstanceState.context
     const workspaceID = yield* InstanceState.workspaceID
+    const subscriber = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
     // Listener registration is eager, so events published after this point cannot
     // be lost while the HTTP body fiber is starting or emitting server.connected.
     const queue = yield* Queue.unbounded<EventV2.Payload>()
-    const unsubscribe = yield* events.listen((event) => Effect.sync(() => Queue.offerUnsafe(queue, event)))
+    const unsubscribe = yield* events.listen((event) =>
+      Effect.gen(function* () {
+        if (event.type === SessionEvent.RewindRecorded.type) return
+        if (AgentRuntime.ControlEvent.isApprovalType(event.type)) {
+          const owner = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
+          if (subscriber.tenantID !== owner.tenantID || subscriber.userID !== owner.userID) return
+        }
+        Queue.offerUnsafe(queue, event)
+      }),
+    )
     yield* Effect.addFinalizer(() => unsubscribe)
     const stream = Stream.fromQueue(queue).pipe(
       Stream.filter(
@@ -37,7 +50,7 @@ function eventResponse(events: EventV2.Interface) {
           event.location?.directory === instance.directory &&
           (event.location.workspaceID === undefined || event.location.workspaceID === workspaceID),
       ),
-      Stream.map((event) => ({ id: event.id, type: event.type, properties: event.data })),
+         Stream.map((event) => ({ id: event.id, type: event.type, properties: event.data })),
     )
     const disposed = Stream.callback<{ id: string; type: string; properties: unknown }>((queue) => {
       const listener = (event: {

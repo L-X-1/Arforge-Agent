@@ -13,6 +13,8 @@ export function HomeSessions(props: {
       language={props.sessions.copy.language}
       groups={props.sessions.data.groups}
       loading={props.sessions.data.loading}
+      error={props.sessions.data.error}
+      onRetry={() => void props.sessions.data.retry()}
       showProjectName={props.sessions.session.showProjectName}
       server={props.sessions.session.server}
       canCreateSession={props.sessions.session.canCreate}
@@ -37,6 +39,7 @@ export function HomeSessions(props: {
       onSetSearchInput={props.search.element.setInput}
       onSetSearchList={props.search.element.setList}
       onSearchFocus={props.search.query.focus}
+      onSearchBlur={props.search.query.blur}
       onSearchInput={props.search.query.input}
       onSearchClose={props.search.query.close}
       onSearchMove={props.search.result.move}

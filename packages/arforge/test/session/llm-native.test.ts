@@ -129,6 +129,28 @@ const openAIResponses = {
 
 const prepareNativeRequest = (input: NativeRequestInput) => LLMClient.prepare(LLMNative.request(input))
 
+test("preserves tool output schemas across the native request boundary", () => {
+  const outputSchema = {
+    type: "object",
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+    additionalProperties: false,
+  }
+  const request = LLMNative.request({
+    model: baseModel,
+    apiKey: "test-openai-key",
+    messages: [{ role: "user", content: "Use the lookup tool." }],
+    tools: {
+      lookup: {
+        description: "Look something up",
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        outputSchema,
+      },
+    },
+  })
+  expect(request.tools[0]?.outputSchema).toEqual(outputSchema)
+})
+
 const expectOpenAIResponsesRequest = (input: {
   readonly history: NativeRequestInput["messages"]
   readonly providerOptions?: NativeRequestInput["providerOptions"]
@@ -564,6 +586,7 @@ describe("session.llm-native.request", () => {
       } satisfies Tool
       const llmClient = {
         prepare: () => Effect.die("unused"),
+        streamPrepared: () => Stream.die("unused"),
         stream: () =>
           Stream.fromIterable([
             LLMEvent.toolCall({ id: "call-1", name: "lookup", input: {} }),
@@ -726,7 +749,7 @@ describe("session.llm-native.request", () => {
       ) satisfies typeof fetch
 
       const llmClient = yield* LLMClient.Service
-      const native = LLMNativeRuntime.stream({
+      const input: LLMNativeRuntime.StreamInput = {
         model: baseModel,
         provider: { ...providerInfo, options: { apiKey: OAUTH_DUMMY_KEY, fetch: customFetch } },
         auth: { type: "oauth", refresh: "refresh", access: "access", expires: Date.now() + 60_000 },
@@ -736,7 +759,8 @@ describe("session.llm-native.request", () => {
         providerOptions: { instructions: "You are concise." },
         headers: {},
         abort: new AbortController().signal,
-      })
+      }
+      const native = LLMNativeRuntime.stream(input)
       expect(native.type).toBe("supported")
       if (native.type === "unsupported") throw new Error(native.reason)
       const events = Array.from(yield* native.stream.pipe(Stream.runCollect))
@@ -750,12 +774,17 @@ describe("session.llm-native.request", () => {
           input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }],
         },
       })
+      expect(captures[0].body).not.toHaveProperty("max_output_tokens")
       expect(events).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ type: "text-delta", text: "Hello" }),
           expect.objectContaining({ type: "finish" }),
         ]),
       )
+      const capped = LLMNativeRuntime.stream({ ...input, maxOutputTokens: 32 })
+      if (capped.type === "unsupported") throw new Error(capped.reason)
+      yield* capped.stream.pipe(Stream.runDrain)
+      expect(captures[1].body).toMatchObject({ max_output_tokens: 32 })
     }),
   )
 })

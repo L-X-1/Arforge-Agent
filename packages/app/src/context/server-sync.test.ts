@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { ClientError } from "@arforge-ai/client"
 import type { ArforgeClient } from "@arforge-ai/sdk/v2/client"
 import type {
   McpApi,
@@ -34,14 +35,19 @@ describe("MCP queries", () => {
             data: [
               { name: "docs", status: { status: "connected" } },
               { name: "search", status: { status: "pending" } },
+              { name: "local", status: { status: "needs_approval", reason: "Confirm the local MCP server" } },
             ],
           }
         },
-      } as unknown as McpApi),
+      }),
     )
 
     expect(calls).toEqual([{ location: { directory: "/project" } }])
-    expect(result).toEqual({ docs: { status: "connected" }, search: { status: "pending" } })
+    expect(result).toEqual({
+      docs: { status: "connected" },
+      search: { status: "pending" },
+      local: { status: "needs_approval", reason: "Confirm the local MCP server" },
+    })
   })
 
   test("loads and keys the current resource catalog", async () => {
@@ -66,6 +72,33 @@ describe("MCP queries", () => {
 
     expect(calls).toEqual([{ location: { directory: "/project" } }])
     expect(result).toEqual({ "docs:docs://guide": { server: "docs", name: "Guide", uri: "docs://guide" } })
+  })
+
+  test("MCP bootstrap and its Windows path alias share one catalog retry", async () => {
+    const received: string[] = []
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+    const api = {
+      resource: {
+        catalog: async (input: McpResourceCatalogInput = {}) => {
+          received.push(input.location?.directory ?? "")
+          if (received.length === 1) throw new ClientError("Transport", { cause: new TypeError("Failed to fetch") })
+          return {
+            location: { directory: "C:/Owned", project: { id: "owned", directory: "C:/Owned" } },
+            data: { resources: [], templates: [] },
+          }
+        },
+      },
+    }
+    try {
+      const scope = ServerScope.local
+      const bootstrap = loadMcpResourcesQuery(scope, "C:\\Owned\\", api, undefined, undefined, () => true)
+      const observer = loadMcpResourcesQuery(scope, "C:/Owned", api)
+      expect(observer.queryKey).toEqual(bootstrap.queryKey)
+      expect(await Promise.all([client.fetchQuery(bootstrap), client.fetchQuery(observer)])).toEqual([{}, {}])
+      expect(received).toEqual(["C:\\Owned\\", "C:\\Owned\\"])
+    } finally {
+      client.clear()
+    }
   })
 })
 

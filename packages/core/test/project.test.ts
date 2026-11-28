@@ -4,13 +4,16 @@ import fs from "fs/promises"
 import path from "path"
 import { Effect, Schema } from "effect"
 import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"
+import { LayerNode } from "@arforge-ai/core/effect/layer-node"
+import { Database } from "@arforge-ai/core/database/database"
 import { ProjectV2 } from "@arforge-ai/core/project"
+import { ProjectTable } from "@arforge-ai/core/project/sql"
 import { AbsolutePath } from "@arforge-ai/core/schema"
 import { Hash } from "@arforge-ai/core/util/hash"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(AppNodeBuilder.build(ProjectV2.node))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([ProjectV2.node, Database.node])))
 
 function remoteID(remote: string) {
   return ProjectV2.ID.make(Hash.fast(`git-remote:${remote}`))
@@ -39,6 +42,32 @@ async function rootCommit(dir: string) {
 }
 
 describe("ProjectV2.resolve", () => {
+  it.live("keeps legacy tenant projects and gives a different tenant its own repository key", () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      )
+      yield* Effect.promise(() => initRepo(tmp.path, { commit: true }))
+      const directory = yield* real(tmp.path)
+      const projects = yield* ProjectV2.Service
+      const database = yield* Database.Service
+      const local = yield* projects.resolve(directory)
+      const owner = { tenantID: "ten_project_a", userID: "usr_project_a" }
+      const other = { tenantID: "ten_project_b", userID: "usr_project_b" }
+      yield* database.db.insert(ProjectTable).values({
+        id: local.id, worktree: directory, sandboxes: [], tenant_id: owner.tenantID, owner_user_id: owner.userID,
+      }).run().pipe(Effect.orDie)
+      const legacy = yield* database.runAsPrincipal(owner, projects.resolve(directory))
+      const independent = yield* database.runAsPrincipal(other, projects.resolve(directory))
+      expect(legacy.id).toBe(local.id)
+      expect(independent.id).not.toBe(local.id)
+      expect(independent.repositoryID).toBe(local.id)
+      expect((yield* database.runAsPrincipal(other, projects.resolve(directory))).id).toBe(independent.id)
+      expect((yield* projects.resolve(directory)).id).toBe(local.id)
+    }),
+  )
+
   it.live("returns global for non-git directory", () =>
     Effect.gen(function* () {
       const tmp = yield* Effect.acquireRelease(

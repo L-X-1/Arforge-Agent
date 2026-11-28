@@ -1,5 +1,7 @@
 import { createStore, produce, reconcile } from "solid-js/store"
+import { batch, onCleanup } from "solid-js"
 import type { FileNode } from "@arforge-ai/sdk/v2"
+import { createFileReadRequests } from "./read-requests"
 
 type DirectoryState = {
   expanded: boolean
@@ -25,9 +27,18 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     dir: { "": { expanded: true } },
   })
 
-  const inflight = new Map<string, Promise<void>>()
+  const inflight = createFileReadRequests()
+  let generation = 0
+  let disposed = false
+
+  onCleanup(() => {
+    disposed = true
+    generation++
+    inflight.clear()
+  })
 
   const reset = () => {
+    generation++
     inflight.clear()
     setTree("node", reconcile({}))
     setTree("dir", reconcile({}))
@@ -39,14 +50,38 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     setTree("dir", path, { expanded: false })
   }
 
-  const listDir = (input: string, opts?: { force?: boolean }) => {
+  const retireDirectories = (directories: readonly string[]) => {
+    if (!directories.length) return
+    const descendant = (path: string) => directories.some((dir) => path.startsWith(dir + "/"))
+    const retired = Object.keys(tree.dir).filter((path) => directories.includes(path) || descendant(path))
+    for (const path of retired) inflight.retire(path)
+    batch(() => {
+      setTree(
+        "dir",
+        produce((draft) => {
+          for (const path of retired) delete draft[path]
+        }),
+      )
+      setTree(
+        "node",
+        produce((draft) => {
+          for (const path of Object.keys(draft)) {
+            if (descendant(path)) delete draft[path]
+          }
+        }),
+      )
+    })
+  }
+
+  const listDir = (input: string, opts?: { force?: boolean; invalidate?: boolean }): Promise<void> => {
+    if (disposed) return Promise.resolve()
     const dir = options.normalizeDir(input)
     ensureDir(dir)
 
     const current = tree.dir[dir]
-    if (!opts?.force && current?.loaded) return Promise.resolve()
+    if (!opts?.force && !opts?.invalidate && current?.loaded) return Promise.resolve()
 
-    const pending = inflight.get(dir)
+    const pending = inflight.join(dir, opts?.invalidate === true)
     if (pending) return pending
 
     setTree(
@@ -59,72 +94,60 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     )
 
     const directory = options.scope()
+    const requestGeneration = generation
+    const currentRequest = () => !disposed && generation === requestGeneration && options.scope() === directory
 
-    const promise = options
-      .list(dir)
-      .then((nodes) => {
-        if (options.scope() !== directory) return
-        const prevChildren = tree.dir[dir]?.children ?? []
-        const nextChildren = nodes.map((node) => node.path)
-        const nextSet = new Set(nextChildren)
-
-        setTree(
-          "node",
-          produce((draft) => {
-            const removedDirs: string[] = []
-
-            for (const child of prevChildren) {
-              if (nextSet.has(child)) continue
-              const existing = draft[child]
-              if (existing?.type === "directory") removedDirs.push(child)
-              delete draft[child]
-            }
-
-            if (removedDirs.length > 0) {
-              const keys = Object.keys(draft)
-              for (const key of keys) {
-                for (const removed of removedDirs) {
-                  if (!key.startsWith(removed + "/")) continue
-                  delete draft[key]
-                  break
+    const read = (canPublish: () => boolean) =>
+      options
+        .list(dir)
+        .then((entries) => {
+          if (!canPublish()) return
+          const nodes = entries.map((entry) =>
+            entry.type === "directory" ? { ...entry, path: options.normalizeDir(entry.path) } : entry,
+          )
+          const prevChildren = tree.dir[dir]?.children ?? []
+          const nextChildren = nodes.map((node) => node.path)
+          const nextSet = new Set(nextChildren)
+          const nextDirs = new Set(nodes.filter((node) => node.type === "directory").map((node) => node.path))
+          const removedDirs = prevChildren.filter(
+            (child) => tree.node[child]?.type === "directory" && !nextDirs.has(child),
+          )
+          batch(() => {
+            retireDirectories(removedDirs)
+            setTree(
+              "node",
+              produce((draft) => {
+                for (const child of prevChildren) {
+                  if (!nextSet.has(child)) delete draft[child]
                 }
-              }
-            }
+                for (const node of nodes) draft[node.path] = node
+              }),
+            )
 
-            for (const node of nodes) {
-              draft[node.path] = node
-            }
-          }),
-        )
-
-        setTree(
-          "dir",
-          dir,
-          produce((draft) => {
-            draft.loaded = true
-            draft.loading = false
-            draft.children = nextChildren
-          }),
-        )
-      })
-      .catch((e) => {
-        if (options.scope() !== directory) return
-        setTree(
-          "dir",
-          dir,
-          produce((draft) => {
-            draft.loading = false
-            draft.error = e.message
-          }),
-        )
-        options.onError(e.message)
-      })
-      .finally(() => {
-        inflight.delete(dir)
-      })
-
-    inflight.set(dir, promise)
-    return promise
+            setTree(
+              "dir",
+              dir,
+              produce((draft) => {
+                draft.loaded = true
+                draft.loading = false
+                draft.children = nextChildren
+              }),
+            )
+          })
+        })
+        .catch((e) => {
+          if (!canPublish()) return
+          setTree(
+            "dir",
+            dir,
+            produce((draft) => {
+              draft.loading = false
+              draft.error = e.message
+            }),
+          )
+          options.onError(e.message)
+        })
+    return inflight.start(dir, currentRequest, read, () => listDir(dir, { force: true }))
   }
 
   // `list: false` marks a directory expanded without fetching its children, for
@@ -169,6 +192,7 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     children,
     node: (path: string) => tree.node[path],
     isLoaded: (path: string) => Boolean(tree.dir[path]?.loaded),
+    retireDir: (path: string) => retireDirectories([path]),
     reset,
   }
 }

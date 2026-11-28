@@ -20,7 +20,7 @@ version 1 remains compatible. Schema version 2 adds:
 Every graph run operates on one workspace. Arforge therefore applies a
 reader/writer policy:
 
-- independent `read` nodes may run in parallel up to `max_parallel`;
+- independent `read` nodes may run concurrently within the effective limit. `max_parallel` is a requested upper bound; without qualifying scheduling evidence the current CLI documents an effective limit of one. [CLI options](../packages/arforge/src/cli/cmd/workflow.ts)
 - read nodes are forced through Plan mode, regardless of the run's write
   permission;
 - `write` nodes use an exclusive workspace lane and never run concurrently;
@@ -31,20 +31,9 @@ write races or reducing model reasoning settings.
 
 ## Lifecycle
 
-Run, node and event state use the selected deployment database:
+The current workflow adapter records graph definitions, node projections and workflow events in a run checkpoint. The Core `DurableRun` aggregate owns the lease, budget, status and recovery decisions. Desktop and CLI controls operate on that run through the typed API. The adapter also coordinates workspace write access. [Current workflow adapter](../packages/core/src/analysis/durable-workflow.ts) · [Run lifecycle](../packages/core/src/runtime/durable-run.ts)
 
-- PostgreSQL is the canonical product store when `ARFORGE_DB_URL` selects it.
-  The tables are `workflow_graph_runs`, `workflow_graph_nodes`, and
-  `workflow_graph_events`.
-- Profile SQLite (`$ARFORGE_HOME/workflows/graph-runs.sqlite3`) is retained
-  only for explicit local mode, isolated tests, and verified import of legacy
-  state.
-- A configured PostgreSQL failure never falls back to SQLite.
-
-Each active run has a renewable owner lease. Desktop, CLI and Server processes
-may observe or request control of the same run, but only the current lease
-owner may schedule and settle nodes. Expired leases become resumable
-`interrupted` runs; starting a still-leased run returns `RUN_BUSY`.
+The earlier table-backed runtime used `workflow_graph_runs`, `workflow_graph_nodes` and `workflow_graph_events`. Those tables and historical SQLite graph files remain relevant when investigating or importing old records. [Legacy implementation](../packages/core/src/analysis/workflow-graph.ts) · [Current data and deployment design](DATA_AND_DEPLOYMENT_DESIGN.md)
 
 A run supports:
 
@@ -61,7 +50,8 @@ CLI examples:
 ```text
 arforge workflows list
 arforge workflows validate .arforge/workflows/engineering_delivery.json
-arforge workflows run .arforge/workflows/engineering_delivery.json --execute
+arforge workflows run .arforge/workflows/engineering_delivery.json --report .arforge/reports/preview.json
+arforge workflows run .arforge/workflows/engineering_delivery.json --execute --report .arforge/reports/run.json
 arforge workflows runs
 arforge workflows status <run-id>
 arforge workflows approve <run-id> approval "Reviewed"
@@ -71,8 +61,15 @@ arforge workflows resume <run-id>
 arforge workflows cancel <run-id>
 ```
 
-The desktop `工作流图` panel exposes the same Bridge methods, graph state,
-approval controls, node retry, progress, dependencies, and audit events.
+`workflows run` is an argv-compatible spelling of the typed `workflow run`
+owner. Without `--execute` it writes a deterministic preview report; with
+`--execute` it starts the durable graph through the same HTTP/SDK operation and
+waits for completion, pause, or approval. A relative `--report` path must stay
+inside the selected workspace; if omitted, the report is stored under the
+profile data directory. The command never invokes the retired Python workflow
+executor or creates a second graph journal.
+
+The desktop workbench uses the product HTTP/SDK contract for workflow operations. [System design](SYSTEM_DESIGN.md)
 
 ## PostgreSQL activation and legacy import
 
@@ -80,27 +77,9 @@ Schema changes are owned by TypeScript Core and require an administrative
 connection. The `arforge_app` runtime role intentionally has no schema-create
 permission.
 
-The additive Workflow Graph migration currently carries a `.pending-admin`
-marker because this private deployment has no `ARFORGE_DB_ADMIN_URL`. It is
-excluded from the active runtime migration manifest so unrelated Desktop and
-CLI functions remain usable. Workflow Graph itself fails closed in PostgreSQL
-mode until an administrator activates the migration.
+For a current deployment, check the Core migration ledger for the selected database and follow the [PostgreSQL runbook](CORE_POSTGRES_RELEASE_RUNBOOK.md). The historical table migration used a `.pending-admin` marker during an earlier deployment. It is not a setup step for the current run-checkpoint design.
 
-After providing `ARFORGE_DB_ADMIN_URL` in the private process environment:
-
-1. Remove the reviewed `.pending-admin` marker.
-2. Regenerate the embedded migration manifest:
-   `bun --cwd packages/core run db:generate:postgres-schema`.
-3. Apply it:
-   `bun --cwd packages/core run db:migrate:postgres`.
-4. Back up PostgreSQL and keep the legacy SQLite file unchanged.
-5. Preflight the import:
-   `.venv\Scripts\python.exe scripts\import_workflow_graph_sqlite.py`.
-6. If active legacy runs are reported, stop their owner or explicitly add
-   `--force-interrupt`; this converts them to resumable interrupted runs in the
-   target without editing the source.
-7. Apply:
-   `.venv\Scripts\python.exe scripts\import_workflow_graph_sqlite.py --apply`.
+When maintaining a legacy database, examine the [SQLite importer](../scripts/import_workflow_graph_sqlite.py) and its target schema. Start with the default preflight and a verified backup. Its explicit `--apply` mode writes the legacy target schema; it does not by itself translate a legacy graph into a current run checkpoint.
 
 The importer is one-way and transactional. It opens SQLite read-only, refuses a
 different target record with the same run ID, is idempotent for identical

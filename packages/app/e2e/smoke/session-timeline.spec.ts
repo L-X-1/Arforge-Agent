@@ -330,7 +330,7 @@ test.describe("smoke: session timeline", () => {
     })
     await configureSmokePage(page, fixture.directory)
 
-    await selectHomeProject(page, fixture.project.name)
+    await openHomeProjectTree(page, fixture.project.name)
     await navigateToSession(page, fixture.directory, fixture.sourceID, fixture.expected.sourceTitle)
     await expectSessionReady(page)
     await navigateToSession(page, fixture.directory, fixture.targetID, fixture.expected.targetTitle)
@@ -710,16 +710,16 @@ function expectCompleteScroll(
   expect(expectedPartIDs.length).toBe(331)
 }
 
-async function selectHomeProject(page: Page, projectName: string) {
+async function openHomeProjectTree(page: Page, projectName: string) {
   await page.goto("/")
   const row = page
     .locator('[data-component="home-project-row"]')
     .filter({ hasText: new RegExp(projectName, "i") })
     .first()
   await expectAppVisible(row)
-  await row.click()
-  await expect(row).toHaveAttribute("data-selected", "", { timeout: APP_READY_TIMEOUT })
-  await expect(page).toHaveURL(/\/$/)
+  if ((await row.getAttribute("aria-expanded")) !== "true") await row.click()
+  await expect(row).toHaveAttribute("aria-expanded", "true", { timeout: APP_READY_TIMEOUT })
+  await expect(page).toHaveURL((url) => url.pathname === "/")
 }
 
 async function navigateToSession(page: Page, directory: string, sessionId: string, expectedTitle: string) {

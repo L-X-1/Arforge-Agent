@@ -4,5 +4,9 @@ dist-*
 gen
 app.log
 script/build-*.ts
+!script/build-node.ts
+!test/cli/workspace/
+test/cli/workspace/*
+!test/cli/workspace/workspace-process.test.ts
 temporary-*.md
 .artifacts

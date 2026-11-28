@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
+import shutil
+import subprocess
+import tempfile
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg2
@@ -13,10 +21,11 @@ from psycopg2 import sql
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 from sqlalchemy.engine import make_url
 
-from arforge.database.backup import restore_backup, verify_backup
+from arforge.database.backup import _database_args, _find_pg_tool, restore_backup, verify_backup
 
 
 TARGET_PREFIX = "arforge_restore_drill_"
+EVIDENCE_SQL = Path(__file__).resolve().parents[1] / "script" / "postgres-recovery-table-evidence.sql"
 
 
 def _endpoint(url) -> tuple[str, int]:
@@ -43,27 +52,107 @@ def _autocommit(dsn: str):
     return connection
 
 
-def _counts(dsn: str) -> dict[str, int]:
-    result: dict[str, int] = {}
-    with psycopg2.connect(dsn) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT table_schema, table_name
-                FROM information_schema.tables
-                WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-                ORDER BY table_schema, table_name
-                """
-            )
-            for schema_name, table_name in cursor.fetchall():
-                cursor.execute(
-                    sql.SQL("SELECT count(*) FROM {}.{}").format(
-                        sql.Identifier(schema_name),
-                        sql.Identifier(table_name),
-                    )
-                )
-                result[f"{schema_name}.{table_name}"] = cursor.fetchone()[0]
+def _table_evidence(psql: str, dsn: str, database_label: str) -> dict[str, tuple[int, str]]:
+    args, env = _database_args(dsn)
+    run = subprocess.run(
+        [
+            psql, *args, "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+            "--no-password", "--set", "ON_ERROR_STOP=1", "--file", str(EVIDENCE_SQL),
+        ],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if run.returncode != 0:
+        # The native error may contain sensitive values from a custom type.
+        raise SystemExit(
+            f"table content comparison failed for the {database_label}; "
+            "check the configured maintenance role's connection and full-table read permissions"
+        )
+    result: dict[str, tuple[int, str]] = {}
+    try:
+        for line in run.stdout.splitlines():
+            record = json.loads(line)
+            table = bytes.fromhex(record["tableUtf8"]).decode("utf-8")
+            rows, digest = record["rows"], record["sha256"]
+            if (
+                not table or table in result or type(rows) is not int or rows < 0
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            ):
+                raise ValueError("invalid evidence")
+            result[table] = rows, digest
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit("PostgreSQL returned invalid table comparison evidence") from None
     return result
+
+
+def _archive_digest(archive: Path) -> str:
+    digest = hashlib.sha256()
+    with archive.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _check_manifest(backup: Path, digest: str, database: str) -> bool:
+    manifest = backup.with_name(backup.name + ".json")
+    try:
+        record = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        # An ad-hoc archive can still be drilled. The dashboard only binds
+        # the resulting report if it also sees a matching backup manifest.
+        return False
+    except (OSError, ValueError):
+        raise SystemExit("backup manifest is unreadable or invalid") from None
+    if (
+        not isinstance(record, dict)
+        or record.get("backup") != backup.name
+        or record.get("database") != database
+        or not isinstance(record.get("sha256"), str)
+        or not hmac.compare_digest(record["sha256"].lower().encode("utf-8"), digest.encode("ascii"))
+    ):
+        raise SystemExit("backup file, source database or SHA-256 does not match the manifest")
+    return True
+
+
+def _restore_evidence(
+    psql: str, archive: Path, admin_source_dsn: str, admin_dsn: str, target_dsn: str, target_name: str
+) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str]]]:
+    with closing(_autocommit(admin_dsn)) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_name)))
+    try:
+        result = restore_backup(archive, target_dsn, require_confirm=False)
+        if not result.success:
+            raise RuntimeError(f"restore failed: {result.error}")
+        return (
+            _table_evidence(psql, admin_source_dsn, "source database"),
+            _table_evidence(psql, target_dsn, "temporary restore database"),
+        )
+    finally:
+        with closing(_autocommit(admin_dsn)) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(target_name))
+                )
+
+
+def _publish_report(directory: Path, report: dict[str, object]) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = directory / f"postgres-recovery-{stamp}-{secrets.token_hex(6)}.json"
+    fd, name = tempfile.mkstemp(prefix=".recovery-", suffix=".tmp", dir=directory)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(report, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
 
 
 def main() -> int:
@@ -71,6 +160,11 @@ def main() -> int:
     parser.add_argument("backup", type=Path)
     parser.add_argument("--private-env", type=Path, default=Path.home() / ".arforge" / ".env")
     parser.add_argument("--admin-url-env", default="ARFORGE_DB_ADMIN_URL")
+    parser.add_argument(
+        "--report-directory",
+        type=Path,
+        help="Publish the drill report here. Defaults to recovery-drills next to the archive.",
+    )
     parser.add_argument(
         "--database",
         choices=("main", "multiagent"),
@@ -80,9 +174,8 @@ def main() -> int:
     args = parser.parse_args()
 
     backup = args.backup.expanduser().resolve()
-    verified = verify_backup(backup)
-    if not verified.success:
-        raise SystemExit(f"backup verification failed: {verified.error}")
+    if not backup.is_file():
+        raise SystemExit("backup file not found")
 
     values = _load_env(args.private_env.expanduser().resolve())
     source_url = values.get("ARFORGE_DB_URL", "")
@@ -107,66 +200,83 @@ def main() -> int:
         raise SystemExit(f"{args.admin_url_env} must identify PostgreSQL")
     if _endpoint(source) != _endpoint(admin):
         raise SystemExit("source and administrative URLs must target the same PostgreSQL server")
+    psql = _find_pg_tool("psql")
+    if not psql or not EVIDENCE_SQL.is_file():
+        raise SystemExit("psql and the Arforge PostgreSQL recovery comparison script are required")
 
     target_name = TARGET_PREFIX + secrets.token_hex(5)
     if not target_name.startswith(TARGET_PREFIX):
         raise SystemExit("invalid temporary database name")
     admin_dsn = admin.set(database=admin.database or "postgres").render_as_string(hide_password=False)
+    # The application URL selects the source. The maintenance role must see
+    # all rows, including those hidden from the application by row security.
+    admin_source_dsn = admin.set(database=source.database).render_as_string(hide_password=False)
     target_dsn = admin.set(database=target_name).render_as_string(hide_password=False)
-    created = False
-    report: dict[str, object] | None = None
-
-    try:
-        connection = _autocommit(admin_dsn)
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_name)))
-        finally:
-            connection.close()
-        created = True
-
-        restored = restore_backup(backup, target_dsn, require_confirm=False)
-        if not restored.success:
-            raise RuntimeError(f"restore failed: {restored.error}")
-
-        source_counts = _counts(source_url)
-        target_counts = _counts(target_dsn)
-        differences = {
-            key: {"source": source_counts.get(key), "restored": target_counts.get(key)}
-            for key in sorted(set(source_counts) | set(target_counts))
-            if source_counts.get(key) != target_counts.get(key)
-        }
-        report = {
-            "source_database": source.database,
-            "temporary_database_prefix_valid": target_name.startswith(TARGET_PREFIX),
-            "backup": str(backup),
-            "backup_catalog_verified": True,
-            "restored_table_count": len(target_counts),
-            "exact_row_count_match": not differences,
-            "row_count_differences": differences,
-        }
-    finally:
-        if created:
-            connection = _autocommit(admin_dsn)
-            try:
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        """
-                        SELECT pg_terminate_backend(pid)
-                        FROM pg_stat_activity
-                        WHERE datname = %s AND pid <> pg_backend_pid()
-                        """,
-                        (target_name,),
-                    )
-                    cursor.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target_name)))
-            finally:
-                connection.close()
-
-    if report is None:
-        raise RuntimeError("restore drill completed without an acceptance report")
-    report["temporary_database_removed"] = True
-    print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["exact_row_count_match"] else 1
+    started = datetime.now(timezone.utc)
+    # Verify and restore the same private copy. The selected file can be
+    # rotated separately while a drill is running.
+    with tempfile.TemporaryDirectory(prefix="arforge-recovery-archive-") as folder:
+        archive = Path(folder) / backup.name
+        shutil.copyfile(backup, archive)
+        digest = _archive_digest(archive)
+        checksum_verified = _check_manifest(backup, digest, source.database)
+        verified = verify_backup(archive)
+        if not verified.success:
+            raise SystemExit(f"backup verification failed: {verified.error}")
+        source_evidence, target_evidence = _restore_evidence(
+            psql, archive, admin_source_dsn, admin_dsn, target_dsn, target_name
+        )
+    tables = sorted(source_evidence.keys() | target_evidence.keys())
+    source_counts = {table: evidence[0] for table, evidence in source_evidence.items()}
+    target_counts = {table: evidence[0] for table, evidence in target_evidence.items()}
+    differences = {
+        key: {"source": source_counts.get(key), "restored": target_counts.get(key)}
+        for key in tables
+        if source_counts.get(key) != target_counts.get(key)
+    }
+    content_differences = [
+        table for table in tables if source_evidence.get(table) != target_evidence.get(table)
+    ]
+    report = {
+        "formatVersion": 2,
+        "product": "Arforge",
+        "startedAtUtc": started.isoformat(),
+        "completedAtUtc": datetime.now(timezone.utc).isoformat(),
+        "backupFile": backup.name,
+        "backupSha256": digest,
+        "sourceDatabase": source.database,
+        "sourceTableCounts": source_counts,
+        "restoredTableCounts": target_counts,
+        "rowContent": {
+            "algorithm": "postgres-ordered-row-sha256-v1",
+            "scope": "live-source",
+            "comparedTables": len(tables),
+            "differentTables": content_differences,
+        },
+        "mismatchCount": len(content_differences),
+        "temporaryDatabaseRemoved": True,
+        "passed": not content_differences,
+    }
+    if checksum_verified:
+        report["checksumVerified"] = True
+    directory = args.report_directory or backup.parent / "recovery-drills"
+    report_path = _publish_report(directory.expanduser().resolve(), report)
+    # Preserve the console contract used by maintenance and audit scripts.
+    print(json.dumps({
+        "source_database": source.database,
+        "temporary_database_prefix_valid": True,
+        "backup": str(backup),
+        "backup_catalog_verified": True,
+        "restored_table_count": len(target_counts),
+        "exact_row_count_match": not differences,
+        "row_count_differences": differences,
+        "exact_row_content_match": not content_differences,
+        "row_content_differences": content_differences,
+        "passed": not content_differences,
+        "temporary_database_removed": True,
+        "report": str(report_path),
+    }, ensure_ascii=False, indent=2))
+    return 1 if content_differences else 0
 
 
 if __name__ == "__main__":

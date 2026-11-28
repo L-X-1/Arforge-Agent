@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, Layer, Option } from "effect"
 import { NamedError } from "@arforge-ai/core/util/error"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { Config } from "@/config/config"
+import { buildLocationServiceMap, LocationServiceMap } from "@arforge-ai/core/location-services"
 import { ConfigManaged } from "@/config/managed"
 import { ConfigParse } from "../../src/config/parse"
 import { Npm } from "@arforge-ai/core/npm"
@@ -106,7 +107,7 @@ const configLayer = (
     [httpClient, Layer.succeed(HttpClient.HttpClient, options.client ?? unexpectedHttp)],
   ])
 
-const layer = configLayer()
+const layer = Layer.merge(configLayer(), buildLocationServiceMap())
 
 const it = testEffect(layer)
 const configIt = (options?: Parameters<typeof configLayer>[0]) => testEffect(configLayer(options))
@@ -209,6 +210,239 @@ const withConfigTree = <A, E, R>(
     )
     return yield* withGlobalConfigDir(global, withInstanceDir(directory, effect))
   })
+
+it.live("MCP endpoint replacement drops credentials while type-less disable overrides retain the server", () =>
+  withConfigTree(
+    {
+      global: {
+        mcp: { demo: { type: "remote", url: "https://old.invalid", headers: { Authorization: "fixture-old" } } },
+      },
+      project: {
+        mcp: {
+          servers: { demo: { type: "remote", url: "https://new.invalid", oauth: false } },
+          timeout: { request: 4321 },
+        },
+      },
+      local: { mcp: { servers: { demo: { disabled: true } } } },
+    },
+    Effect.gen(function* () {
+      const config = yield* Config.use.get()
+      expect(config.mcp?.demo).toEqual({ type: "remote", url: "https://new.invalid", oauth: false, enabled: false })
+      expect(config.experimental?.mcp_timeout).toEqual({ request: 4321 })
+    }),
+  ),
+)
+
+it.live("MCP phase defaults and server overrides preserve each phase across mixed configuration layers", () =>
+  withConfigTree(
+    {
+      global: {
+        mcp: {
+          timeout: { startup: 6000, request: 1000 },
+          demo: { type: "local", command: ["fixture"], timeout: 9000 },
+        },
+      },
+      project: {
+        experimental: { mcp_timeout: 500 },
+        mcp: { servers: { demo: { type: "local", command: ["fixture"], timeout: { request: 200 } } } },
+      },
+    },
+    Effect.gen(function* () {
+      const config = yield* Config.use.get()
+      expect(config.experimental?.mcp_timeout).toEqual({ startup: 6000, request: 500 })
+      expect(config.mcp?.demo).toMatchObject({ timeout: { startup: 9000, request: 200 } })
+    }),
+  ),
+)
+
+for (const sameEndpoint of [true, false]) {
+  it.live(`mixed MCP spellings share endpoint-scoped inheritance: sameEndpoint=${sameEndpoint}`, () =>
+    withConfigTree(
+      {
+        project: {
+          mcp: {
+            demo: { type: "remote", url: "https://old.invalid", headers: { "X-Fixture": "old-header" } },
+            servers: {
+              demo: {
+                type: "remote",
+                url: sameEndpoint ? "https://old.invalid" : "https://new.invalid",
+                disabled: true,
+              },
+            },
+          },
+        },
+      },
+      Effect.gen(function* () {
+        const server = (yield* Config.use.get()).mcp?.demo
+        expect(server).toEqual({
+          type: "remote",
+          url: sameEndpoint ? "https://old.invalid" : "https://new.invalid",
+          enabled: false,
+          ...(sameEndpoint ? { headers: { "X-Fixture": "old-header" } } : {}),
+        })
+      }),
+    ),
+  )
+}
+
+it.live("saved MCP compatibility overrides both flat and inherited protocol pins", () => {
+  const pinned = { type: "remote", url: "https://fixture.invalid/mcp", protocolVersion: "2026-07-28" } as const
+  const compatible = { ...pinned, protocolVersion: "compatible" } as const
+  const headers = { "X-Fixture": "inherited" }
+  return withConfigTree(
+    {
+      global: { mcp: { inherited: { ...pinned, headers } } },
+      project: { mcp: { same: pinned, keep: { type: "remote", url: "https://other.invalid/mcp" } } },
+    },
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const location = yield* LocationServiceMap.Service
+      expect((yield* Config.use.get()).mcp).toMatchObject({ same: pinned, inherited: { ...pinned, headers } })
+
+      yield* Config.use.update({ mcp: { same: compatible, inherited: compatible } }, location)
+      expect(yield* FSUtil.use.readJson(path.join(directory, "arforge.json"))).toMatchObject({
+        mcp: { same: pinned, servers: { same: compatible, inherited: compatible } },
+      })
+      expect((yield* Config.use.get()).mcp).toMatchObject({
+        same: compatible,
+        inherited: { ...compatible, headers },
+        keep: { type: "remote", url: "https://other.invalid/mcp" },
+      })
+
+      yield* Config.use.update({ mcp: { same: pinned } }, location)
+      expect((yield* Config.use.get()).mcp).toMatchObject({ same: pinned, inherited: { ...compatible, headers } })
+    }),
+  )
+})
+
+it.live("saved MCP background task denials override both flat and inherited opt-ins", () => {
+  const dated = { type: "remote", url: "https://fixture.invalid/mcp", protocolVersion: "2026-07-28" } as const
+  const enabled = { ...dated, backgroundTasks: true }
+  const disabled = { ...dated, backgroundTasks: false }
+  const compatible = { ...disabled, protocolVersion: "compatible" } as const
+  const headers = { "X-Fixture": "inherited" }
+  return withConfigTree(
+    {
+      global: { mcp: { servers: { inherited: { ...enabled, headers } } } },
+      project: { mcp: { same: enabled, untouched: { type: "remote", url: "https://other.invalid/mcp" } } },
+    },
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const location = yield* LocationServiceMap.Service
+      const initial = (yield* Config.use.get()).mcp
+      expect(initial).toMatchObject({ same: enabled, inherited: { ...enabled, headers } })
+      expect(initial?.untouched).not.toHaveProperty("backgroundTasks")
+
+      yield* Config.use.update({ mcp: { same: disabled, inherited: compatible } }, location)
+      expect(yield* FSUtil.use.readJson(path.join(directory, "arforge.json"))).toMatchObject({
+        mcp: { same: enabled, servers: { same: disabled, inherited: compatible } },
+      })
+      const effective = (yield* Config.use.get()).mcp
+      expect(effective).toMatchObject({ same: disabled, inherited: { ...compatible, headers } })
+      expect(effective?.untouched).not.toHaveProperty("backgroundTasks")
+
+      yield* Config.use.update({ mcp: { inherited: { ...disabled, headers } } }, location)
+      expect((yield* Config.use.get()).mcp).toMatchObject({ same: disabled, inherited: { ...disabled, headers } })
+    }),
+  )
+})
+
+it.live("a different local MCP command does not inherit the previous process environment", () =>
+  withConfigTree(
+    {
+      global: {
+        mcp: { demo: { type: "local", command: ["old-fixture"], environment: { PREVIOUS_TOKEN: "fixture-only" } } },
+      },
+      project: { mcp: { servers: { demo: { type: "local", command: ["new-fixture", "two words"] } } } },
+      local: { mcp: { servers: { demo: { disabled: true } } } },
+    },
+    Effect.gen(function* () {
+      expect((yield* Config.use.get()).mcp?.demo).toEqual({
+        type: "local",
+        command: ["new-fixture", "two words"],
+        enabled: false,
+      })
+    }),
+  ),
+)
+
+for (const paths of [["new-dependency"], []]) {
+  it.live(`MCP explicit read dependencies replace lower-priority grants: empty=${paths.length === 0}`, () =>
+    withConfigTree(
+      {
+        global: { mcp: { demo: { type: "local", command: ["same-fixture"], read_only_paths: ["old-dependency"] } } },
+        project: { mcp: { servers: { demo: { type: "local", command: ["same-fixture"], read_only_paths: paths } } } },
+      },
+      Effect.gen(function* () {
+        expect((yield* Config.use.get()).mcp?.demo).toMatchObject({ read_only_paths: paths })
+      }),
+    ),
+  )
+}
+
+it.live("replaces saved price revisions atomically across legacy and canonical provider documents", () => {
+  const base = {
+    revision: "old-price",
+    currency: "USD",
+    minorUnit: 6,
+    unit: "token",
+    effectiveFrom: 0,
+    source: "fixture",
+    rates: { unknownInput: { amountMinor: 9 }, textOutput: { amountMinor: 9 }, cacheRead: { amountMinor: 9 } },
+  }
+  const price = {
+    ...base,
+    revision: "new-price",
+    rates: { unknownInput: { amountMinor: 1 }, textOutput: { amountMinor: 2 } },
+  }
+  return withConfigTree(
+    {
+      global: { provider: { local: { models: { model: { name: "Retained name", priceCatalog: base } } } } },
+      project: { providers: { local: { models: { model: { priceCatalog: price } } } } },
+    },
+    Effect.gen(function* () {
+      const config = yield* (yield* Config.Service).get()
+      const model = config.provider?.local?.models?.model
+      expect(model?.name).toBe("Retained name")
+      expect(model?.priceCatalog?.revision).toBe("new-price")
+      expect(model?.priceCatalog?.rates).toEqual(price.rates)
+    }),
+  )
+})
+
+for (const key of ["provider", "providers"] as const) {
+  it.live(`rejects an invalid saved price in ${key} before falling back to another document`, () =>
+    withConfigTree(
+      {
+        global: { provider: { local: { models: { model: { name: "Must not silently use old configuration" } } } } },
+        project: {
+          [key]: {
+            local: {
+              models: {
+                model: {
+                  priceCatalog: {
+                    revision: "bad",
+                    currency: "USD",
+                    minorUnit: 6,
+                    unit: "token",
+                    effectiveFrom: 0,
+                    source: "fixture",
+                    rates: { unknownInput: { amountMinor: -1 } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      Effect.gen(function* () {
+        const result = yield* (yield* Config.Service).get().pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+        if (Exit.isFailure(result)) expect(Cause.pretty(result.cause)).toContain("ConfigInvalidError")
+      }),
+    ),
+  )
+}
 
 const wellKnown = (input: {
   authUrl?: string
@@ -365,17 +599,21 @@ it.instance("updates config and preserves empty shell sentinel", () =>
       "config.json",
     )
 
-    yield* Config.Service.use((svc) => svc.update(ConfigParse.schema(ConfigV1.Info, { shell: "" }, "test:config")))
+    yield* Config.use.update(
+      ConfigParse.schema(ConfigV1.Info, { shell: "" }, "test:config"),
+      yield* LocationServiceMap.Service,
+    )
 
-    const writtenConfig = yield* FSUtil.use.readJson(path.join(test.directory, "config.json"))
+    const writtenConfig = yield* FSUtil.use.readJson(path.join(test.directory, "arforge.jsonc"))
     expect(writtenConfig).toMatchObject({ shell: "" })
+    expect(yield* FSUtil.use.readJson(path.join(test.directory, "config.json"))).toMatchObject({ shell: "bash" })
   }),
 )
 
 it.effect("updates global config and omits empty shell key in json", () =>
   withGlobalConfig({ config: { shell: "bash" } }, ({ dir }) =>
     Effect.gen(function* () {
-      yield* Config.use.updateGlobal({ shell: "" })
+      yield* Config.use.updateGlobal({ shell: "" }, yield* LocationServiceMap.Service)
 
       const writtenConfig = yield* FSUtil.use.readJson(path.join(dir, "arforge.json"))
       expect(writtenConfig).not.toHaveProperty("shell")
@@ -383,10 +621,92 @@ it.effect("updates global config and omits empty shell key in json", () =>
   ),
 )
 
+it.effect(
+  "updates a canonical global provider document without rewriting its provider spelling or numeric price",
+  () => {
+    const price = {
+      revision: "global-price",
+      currency: "USD",
+      minorUnit: 6,
+      unit: "token",
+      effectiveFrom: 0,
+      source: "fixture",
+      rates: { unknownInput: { amountMinor: 2 }, textOutput: { amountMinor: 3 } },
+    }
+    return withGlobalConfig(
+      { config: { providers: { local: { name: "Preserved", models: { model: { priceCatalog: price } } } } } },
+      ({ dir }) =>
+        Effect.gen(function* () {
+          const result = yield* Config.use.updateGlobal({ username: "saved" }, yield* LocationServiceMap.Service)
+          expect(result.changed).toBe(true)
+          expect(result.info.provider?.local?.models?.model?.priceCatalog?.revision).toBe("global-price")
+          const saved = yield* FSUtil.use.readJson(path.join(dir, "arforge.json"))
+          expect(saved).toMatchObject({
+            username: "saved",
+            providers: { local: { name: "Preserved", models: { model: { priceCatalog: price } } } },
+          })
+          expect(saved).not.toHaveProperty("provider")
+        }),
+    )
+  },
+)
+
+it.effect("preserves an old global profile when its first edit creates the canonical configuration", () =>
+  withGlobalConfig({ name: "config.json", config: { model: "local/original", username: "original" } }, ({ dir }) =>
+    Effect.gen(function* () {
+      const legacy = yield* FSUtil.use.readFileString(path.join(dir, "config.json"))
+      const result = yield* Config.use.updateGlobal({ username: "saved" }, yield* LocationServiceMap.Service)
+      expect(result.info).toMatchObject({ model: "local/original", username: "saved" })
+      expect(yield* FSUtil.use.readJson(path.join(dir, "arforge.jsonc"))).toMatchObject({
+        model: "local/original",
+        username: "saved",
+      })
+      expect(yield* FSUtil.use.readFileString(path.join(dir, "config.json"))).toBe(legacy)
+    }),
+  ),
+)
+
+it.effect("does not commit a global change if the existing product response cannot represent the document", () =>
+  withGlobalConfig({ config: { skills: ["./local-skills"] } }, ({ dir }) =>
+    Effect.gen(function* () {
+      const file = path.join(dir, "arforge.json")
+      const before = yield* FSUtil.use.readFileString(file)
+      const result = yield* Config.use
+        .updateGlobal({ username: "must-not-be-saved" }, yield* LocationServiceMap.Service)
+        .pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(yield* FSUtil.use.readFileString(file)).toBe(before)
+    }),
+  ),
+)
+
+it.effect("saves and reads global config from the explicit ARFORGE_CONFIG_DIR instead of the default profile", () =>
+  withGlobalConfig({ config: { username: "default-profile" } }, ({ dir }) =>
+    Effect.gen(function* () {
+      const configured = yield* tmpdirScoped()
+      yield* writeConfigEffect(configured, { username: "explicit-profile" })
+      yield* withProcessEnv(
+        "ARFORGE_CONFIG_DIR",
+        configured,
+        Effect.gen(function* () {
+          yield* Config.use.updateGlobal({ username: "saved-explicit" }, yield* LocationServiceMap.Service)
+          expect((yield* Config.use.getGlobal()).username).toBe("saved-explicit")
+          expect(yield* FSUtil.use.readJson(path.join(configured, "arforge.json"))).toMatchObject({
+            username: "saved-explicit",
+          })
+          expect(yield* FSUtil.use.readJson(path.join(dir, "arforge.json"))).toMatchObject({
+            username: "default-profile",
+          })
+        }),
+      )
+    }),
+  ),
+)
+
 it.effect("updates global config and omits empty shell key in jsonc", () =>
   withGlobalConfig({ config: { shell: "bash", model: "test/model" }, name: "arforge.jsonc" }, ({ dir }) =>
     Effect.gen(function* () {
-      yield* Config.use.updateGlobal({ shell: "" })
+      yield* Config.use.updateGlobal({ shell: "" }, yield* LocationServiceMap.Service)
 
       const file = path.join(dir, "arforge.jsonc")
       const writtenConfig = yield* FSUtil.use.readFileString(file)
@@ -689,6 +1009,76 @@ it.instance("handles command configuration", () =>
   }),
 )
 
+it.instance("loads canonical commands through the existing command configuration owner", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const commands = {
+      fmcheck: { template: "FM_NAMED $ARGUMENTS", description: "Canonical fixture", agent: "build", model: "local/model-b", variant: "careful", subtask: false },
+    }
+    yield* writeConfigEffect(test.directory, { commands, model: "local/default", username: "retained", formatter: false })
+    const config = yield* Config.use.get()
+    expect(config.command).toEqual(commands)
+    expect(config.model).toBe("local/default")
+    expect(config.username).toBe("retained")
+    expect(config.formatter).toBe(false)
+  }),
+)
+
+it.instance("canonical commands retain legacy whole-entry precedence in the same document", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const legacy = { template: "Legacy $ARGUMENTS", agent: "legacy-agent" }
+    yield* writeConfigEffect(test.directory, {
+      commands: {
+        fmcheck: { template: "Canonical $ARGUMENTS", model: "local/canonical", variant: "canonical-variant", subtask: true },
+        canonicalOnly: { template: "Canonical only" },
+      },
+      command: { fmcheck: legacy, legacyOnly: { template: "Legacy only" } },
+    })
+    const config = yield* Config.use.get()
+    expect(config.command).toEqual({
+      fmcheck: legacy, canonicalOnly: { template: "Canonical only" }, legacyOnly: { template: "Legacy only" },
+    })
+  }),
+)
+
+it.live("canonical commands preserve normal document layering over global legacy definitions", () =>
+  withConfigTree({
+    global: { username: "retained-global", command: { fmcheck: { template: "Global legacy", model: "local/global", variant: "global-variant" } } },
+    project: { commands: { fmcheck: { template: "Project canonical", agent: "build", subtask: false } } },
+  }, Effect.gen(function* () {
+    const config = yield* Config.use.get()
+    expect(config.command?.fmcheck).toEqual({ template: "Project canonical", model: "local/global", variant: "global-variant", agent: "build", subtask: false })
+    expect(config.username).toBe("retained-global")
+  })),
+)
+
+for (const command of [{ template: 42 }, { template: "Invalid variant", variant: 42 }])
+  it.instance(`canonical commands reject malformed entries without falling back to legacy: ${JSON.stringify(command)}`, () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      yield* writeConfigEffect(test.directory, { commands: { fmcheck: command }, command: { fmcheck: { template: "Valid legacy" } } })
+      const result = yield* Config.use.get().pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      if (Exit.isFailure(result)) expect(Cause.squash(result.cause)).toMatchObject({
+        name: "ConfigInvalidError",
+        data: { issues: expect.arrayContaining([expect.objectContaining({ path: ["fmcheck", "variant" in command ? "variant" : "template"] })]) },
+      })
+    }),
+  )
+
+it.effect("canonical commands retain authored spelling and fields across an unrelated global update", () =>
+  withGlobalConfig({ config: { commands: { fmcheck: { template: "Keep $ARGUMENTS", model: "local/model-b", variant: "careful", subtask: false } } } }, ({ dir }) =>
+    Effect.gen(function* () {
+      const result = yield* Config.use.updateGlobal({ username: "saved" }, yield* LocationServiceMap.Service)
+      expect(result.info.command?.fmcheck).toEqual({ template: "Keep $ARGUMENTS", model: "local/model-b", variant: "careful", subtask: false })
+      const saved = yield* FSUtil.use.readJson(path.join(dir, "arforge.json"))
+      expect(saved).toMatchObject({ username: "saved", commands: { fmcheck: { template: "Keep $ARGUMENTS", model: "local/model-b", variant: "careful", subtask: false } } })
+      expect(saved).not.toHaveProperty("command")
+    }),
+  ),
+)
+
 it.instance("migrates autoshare to share field", () =>
   Effect.gen(function* () {
     const test = yield* TestInstance
@@ -894,11 +1284,12 @@ Nested command template`,
 it.instance("updates config and writes to file", () =>
   Effect.gen(function* () {
     const test = yield* TestInstance
-    yield* Config.Service.use((svc) =>
-      svc.update(ConfigParse.schema(ConfigV1.Info, { model: "updated/model" }, "test:config")),
+    yield* Config.use.update(
+      ConfigParse.schema(ConfigV1.Info, { model: "updated/model" }, "test:config"),
+      yield* LocationServiceMap.Service,
     )
 
-    const writtenConfig = yield* FSUtil.use.readJson(path.join(test.directory, "config.json"))
+    const writtenConfig = yield* FSUtil.use.readJson(path.join(test.directory, "arforge.jsonc"))
     expect(writtenConfig).toMatchObject({ model: "updated/model" })
   }),
 )

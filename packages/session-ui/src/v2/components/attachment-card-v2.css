@@ -27,7 +27,14 @@
   }
 
   &[data-clickable] {
+    border: 0;
     cursor: pointer;
+    text-align: start;
+
+    &:focus-visible {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: 2px;
+    }
   }
 
   [data-slot="attachment-card-v2-title"],

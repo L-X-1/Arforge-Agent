@@ -2,5 +2,6 @@
   "client-error.ts",
   "client.ts",
   "index.ts",
+  "operation-index.ts",
   "types.ts"
 ]

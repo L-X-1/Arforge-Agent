@@ -1,10 +1,13 @@
 import type { ArforgeEvent, SessionMessageInfo, SessionPendingMessage } from "@arforge-ai/client/promise"
+import { type AssistantWithPrimaryDelivery, type PrimaryDeliveredEvent } from "@/utils/primary-delivery"
 import {
-  type AssistantWithPrimaryDelivery,
-  type PrimaryDeliveredEvent,
-} from "@/utils/primary-delivery"
+  isNativeSessionEvent,
+  translateNativeSessionEvent,
+  type CurrentServerEvent,
+} from "./server-session-native-reducer"
 
-type Assistant = Extract<SessionMessageInfo, { type: "assistant" }>
+type Assistant = Extract<SessionMessageInfo, { type: "assistant" }> & { structured?: Record<string, unknown> }
+type AssistantToolError = Extract<Extract<Assistant["content"][number], { type: "tool" }>["state"], { status: "error" }>
 type Compaction = Extract<SessionMessageInfo, { type: "compaction" }>
 type Shell = Extract<SessionMessageInfo, { type: "shell" }>
 
@@ -18,7 +21,12 @@ export type V2SessionReduction = {
 export function createV2SessionReducer() {
   const pending = new Map<string, SessionPendingMessage>()
 
-  const reduce = (source: readonly SessionMessageInfo[], event: ArforgeEvent): V2SessionReduction | undefined => {
+  const reduce = (source: readonly SessionMessageInfo[], input: CurrentServerEvent): V2SessionReduction | undefined => {
+    const translated = isNativeSessionEvent(input) ? translateNativeSessionEvent(source, input) : input
+    if (!translated) return
+    if ("messages" in translated) return translated
+    if (translated.type === "agent.run.state-changed") return
+    const event: ArforgeEvent = translated
     const primary = event as unknown as PrimaryDeliveredEvent
     if (primary.type === "session.next.primary.delivered") {
       const current = source.find(
@@ -198,6 +206,8 @@ export function createV2SessionReducer() {
           finish: event.data.finish,
           cost: event.data.cost,
           tokens: event.data.tokens,
+          structured:
+            "structured" in event.data && record(event.data.structured) ? event.data.structured : item.structured,
           snapshot:
             event.data.snapshot || event.data.files
               ? { ...item.snapshot, end: event.data.snapshot, files: event.data.files }
@@ -329,6 +339,9 @@ export function createV2SessionReducer() {
       case "session.tool.failed":
         return updateTool(source, event.data.assistantMessageID, event.data.callID, sessionID, (tool) => {
           if (tool.state.status !== "streaming" && tool.state.status !== "running") return tool
+          // The native JSON bridge carries terminal evidence that the retained
+          // event declaration predates. Older events may omit either field.
+          const terminal: typeof event.data & Partial<Pick<AssistantToolError, "structured" | "content">> = event.data
           return {
             ...tool,
             executed: event.data.executed || tool.executed === true,
@@ -336,8 +349,8 @@ export function createV2SessionReducer() {
             state: {
               status: "error",
               input: typeof tool.state.input === "string" ? {} : tool.state.input,
-              structured: tool.state.status === "running" ? tool.state.structured : {},
-              content: tool.state.status === "running" ? tool.state.content : [],
+              structured: terminal.structured ?? (tool.state.status === "running" ? tool.state.structured : {}),
+              content: terminal.content ?? (tool.state.status === "running" ? tool.state.content : []),
               error: event.data.error,
               result: event.data.result,
             },
@@ -446,6 +459,10 @@ function key(sessionID: string, inputID: string) {
 
 function messageID(eventID: string) {
   return eventID.replace(/^evt_/, "msg_")
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
 }
 
 function update(

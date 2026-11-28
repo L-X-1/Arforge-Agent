@@ -25,6 +25,7 @@ export const makeFeedbackGroup = <I extends HttpApiMiddleware.AnyId, S>(location
           rating: Feedback.Rating,
           message: Feedback.Message,
           sessionID: Session.ID.pipe(Schema.optional),
+          requestID: Feedback.ID.check(Schema.isPattern(/^fdb_[A-Za-z0-9]{26}$/)).pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: Feedback.SubmitResult }),
         error: InvalidRequestError,
@@ -38,6 +39,8 @@ export const makeFeedbackGroup = <I extends HttpApiMiddleware.AnyId, S>(location
           ...location,
           limit: PositiveInt.check(Schema.isLessThanOrEqualTo(100)).pipe(Schema.optional),
           category: Feedback.Category.pipe(Schema.optional),
+          sessionID: Session.ID.pipe(Schema.optional),
+          before: Feedback.ID.pipe(Schema.optional),
         },
         success: Schema.Struct({ data: Feedback.Page }),
       })

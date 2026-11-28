@@ -2,6 +2,7 @@ export * as ProjectV2 from "./project"
 export * as Project from "./project"
 
 import { Context, Effect, Layer, Schema } from "effect"
+import { and, eq, inArray } from "drizzle-orm"
 import path from "path"
 import { AbsolutePath } from "./schema"
 import { FSUtil } from "./fs-util"
@@ -9,7 +10,9 @@ import { Git } from "./git"
 import { makeGlobalNode } from "./effect/app-node"
 import { Hash } from "./util/hash"
 import { ProjectDirectories } from "./project/directories"
+import { Database } from "./database/database"
 import { ProjectSchema } from "./project/schema"
+import { ProjectTable } from "./project/sql"
 
 export const ID = ProjectSchema.ID
 export type ID = ProjectSchema.ID
@@ -30,6 +33,9 @@ export type Directories = typeof Directories.Type
 export interface Resolved {
   readonly previous?: ID
   readonly id: ID
+  /** Repository-stable ID, kept separate from an authenticated storage key. */
+  readonly repositoryID?: ID
+  readonly fallbackID?: ID
   readonly directory: AbsolutePath
   readonly vcs?: Vcs
 }
@@ -57,6 +63,7 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
     const projectDirectories = yield* ProjectDirectories.Service
+    const { db } = yield* Database.Service
 
     const directories = Effect.fn("Project.directories")(function* (input: DirectoriesInput) {
       return yield* projectDirectories.list(input.projectID)
@@ -107,7 +114,7 @@ const layer = Layer.effect(
       return root ? ID.make(root) : undefined
     })
 
-    const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath) {
+    const identify = Effect.fn("Project.identify")(function* (input: AbsolutePath) {
       const repo = yield* git.repo.discover(input)
       if (!repo) return { id: ID.global, directory: AbsolutePath.make(path.parse(input).root), vcs: undefined }
 
@@ -121,6 +128,33 @@ const layer = Layer.effect(
       }
     })
 
+    const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath) {
+      const resolved = yield* identify(input)
+      const principal = yield* Database.CurrentPrincipal
+      if (!principal || Database.isDefaultLocalPrincipal(principal)) return resolved
+      const storedID = Effect.fnUntraced(function* (id: ID) {
+        const global = ID.isGlobal(id)
+        const scope = global ? [principal.tenantID, principal.userID] : [principal.tenantID]
+        const key = ID.make(`${global ? "global" : "project"}_${Hash.sha256(JSON.stringify([...scope, id]))}`)
+        const visible = yield* db
+          .select({ id: ProjectTable.id })
+          .from(ProjectTable)
+          .where(and(
+            inArray(ProjectTable.id, [key, id]),
+            eq(ProjectTable.tenant_id, principal.tenantID),
+            global ? eq(ProjectTable.owner_user_id, principal.userID) : undefined,
+          ))
+          .all()
+          .pipe(Effect.orDie)
+        if (visible.some((item) => item.id === key)) return key
+        return visible.some((item) => item.id === id) ? id : key
+      })
+      const id = yield* storedID(resolved.id)
+      const previous = resolved.previous && resolved.previous !== resolved.id ? yield* storedID(resolved.previous) : undefined
+      const fallbackID = ID.isGlobal(id) ? id : yield* storedID(ID.global)
+      return { ...resolved, id, previous, fallbackID, repositoryID: resolved.vcs ? resolved.id : undefined }
+    })
+
     const commit = Effect.fn("Project.commit")(function* (input: { store: AbsolutePath; id: ID }) {
       yield* fs.writeFileString(path.join(input.store, "arforge"), input.id).pipe(Effect.ignore)
     })
@@ -132,5 +166,5 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer: layer,
-  deps: [FSUtil.node, Git.node, ProjectDirectories.node],
+  deps: [FSUtil.node, Git.node, ProjectDirectories.node, Database.node],
 })

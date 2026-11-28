@@ -1,8 +1,87 @@
 import { describe, expect, test } from "bun:test"
-import type { SessionMessageInfo } from "@arforge-ai/client/promise"
-import { normalizeSessionMessages } from "./session-message"
+import type { SessionMessageInfo, SessionMessageToolStateCompleted } from "@arforge-ai/client/promise"
+import { StructuredOutput } from "@arforge-ai/core/tool/structured-output"
+import { isDirectShellToolForTurn, normalizeSessionMessages } from "./session-message"
 
 describe("normalizeSessionMessages", () => {
+  test("preserves structured native read output through history hydration", () => {
+    const output = Array.from({ length: 41 }, (_, i) => `source line ${i + 1}`).join("\n")
+    const metadata = { type: "text-page", content: output, mime: "text/plain", offset: 1, truncated: false }
+    const source = [
+      { id: "msg_user", type: "user", text: "inspect", time: { created: 1 } },
+      {
+        id: "msg_assistant",
+        type: "assistant",
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        time: { created: 2, completed: 3 },
+        content: [
+          {
+            type: "tool",
+            id: "call_read",
+            name: "read",
+            time: { created: 2, completed: 3 },
+            state: {
+              status: "completed",
+              input: { path: "source.txt" },
+              content: [],
+              structured: metadata,
+            },
+          },
+        ],
+      },
+    ] satisfies SessionMessageInfo[]
+    for (const messages of [source, JSON.parse(JSON.stringify(source)) as SessionMessageInfo[]]) {
+      expect(normalizeSessionMessages("ses_1", messages).parts.get("msg_assistant")?.[0]).toMatchObject({
+        id: "call_read",
+        state: { status: "completed", output, metadata },
+      })
+    }
+  })
+
+  test("retains structured-only results without duplicating text or printing binary payloads", () => {
+    const tool = (
+      id: string,
+      structured: SessionMessageToolStateCompleted["structured"],
+      content: { type: "text"; text: string }[] = [],
+    ) => ({
+      type: "tool" as const,
+      id,
+      name: "read",
+      time: { created: 2, completed: 3 },
+      state: { status: "completed" as const, input: {}, content, structured },
+    })
+    const source = [
+      { id: "msg_user", type: "user", text: "inspect", time: { created: 1 } },
+      {
+        id: "msg_assistant",
+        type: "assistant",
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        content: [
+          tool("json", { entries: [{ path: "file.txt" }], truncated: false }),
+          tool("text", { content: "metadata" }, [{ type: "text", text: "existing text" }]),
+          tool("image", { encoding: "base64", mime: "image/png", content: "synthetic-binary" }),
+          tool("empty", {}),
+          tool("utf8", { encoding: "utf8", mime: "text/plain", content: "plain content" }),
+          { ...tool("shell", { exit: 0, output: "actual stdout", truncated: false }, [{ type: "text", text: "Command exited with code 0." }]), name: "bash" },
+        ],
+        time: { created: 2, completed: 3 },
+      },
+    ] satisfies SessionMessageInfo[]
+    const outputs = normalizeSessionMessages("ses_1", source)
+      .parts.get("msg_assistant")
+      ?.map((part) => (part.type === "tool" && part.state.status === "completed" ? part.state.output : undefined))
+    expect(outputs).toEqual([
+      JSON.stringify({ entries: [{ path: "file.txt" }], truncated: false }, null, 2),
+      "existing text",
+      "",
+      "",
+      "plain content",
+      "actual stdout\n\nCommand exited with code 0.",
+    ])
+  })
+
   test("projects current turns into stable legacy rendering records", () => {
     const source = [
       { id: "msg_1", type: "agent-switched", agent: "build", time: { created: 1 } },
@@ -118,6 +197,102 @@ describe("normalizeSessionMessages", () => {
     expect(normalizeSessionMessages("ses_1", source).messages).toEqual([])
   })
 
+  test("renders validated structured output as the final answer when prose is absent", () => {
+    const source = [
+      { id: "msg_user", type: "user", text: "return JSON", time: { created: 1 } },
+      {
+        id: "msg_assistant",
+        type: "assistant",
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        content: [],
+        structured: { answer: 42, note: "contains ``` safely" },
+        time: { created: 2, completed: 3 },
+      },
+    ] as unknown as SessionMessageInfo[]
+
+    const result = normalizeSessionMessages("ses_1", source)
+
+    expect(result.parts.get("msg_assistant")).toEqual([
+      expect.objectContaining({
+        id: "msg_assistant:text:0",
+        type: "text",
+        synthetic: true,
+        text: '````json\n{\n  "answer": 42,\n  "note": "contains ``` safely"\n}\n````',
+      }),
+    ])
+  })
+
+  test("does not duplicate structured output when the assistant already has prose", () => {
+    const source = [
+      { id: "msg_user", type: "user", text: "summarize", time: { created: 1 } },
+      {
+        id: "msg_assistant",
+        type: "assistant",
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        content: [{ type: "text", text: "Human-readable result" }],
+        structured: { answer: 42 },
+        time: { created: 2, completed: 3 },
+      },
+    ] as unknown as SessionMessageInfo[]
+
+    expect(normalizeSessionMessages("ses_1", source).parts.get("msg_assistant")).toEqual([
+      expect.objectContaining({ type: "text", text: "Human-readable result", synthetic: undefined }),
+    ])
+  })
+
+  test("keeps the bounded structured-output exhaustion message visible to the user", () => {
+    const message = StructuredOutput.exhaustedMessage(1)
+    const source = [
+      { id: "msg_user", type: "user", text: "return JSON", time: { created: 1 } },
+      {
+        id: "msg_assistant",
+        type: "assistant",
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        content: [],
+        finish: "error",
+        error: { type: "unknown", message },
+        time: { created: 2, completed: 3 },
+      },
+    ] as unknown as SessionMessageInfo[]
+
+    const result = normalizeSessionMessages("ses_1", source)
+
+    expect(result.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      error: { name: "UnknownError", data: { message } },
+    })
+  })
+
+  test("projects a marked provider interruption without relabeling an identical failure message", () => {
+    const message = "Provider turn interrupted"
+    const user = { id: "msg_user", type: "user", text: "hello", time: { created: 1 } }
+    const assistant = {
+      id: "msg_assistant",
+      type: "assistant",
+      agent: "build",
+      model: { id: "model", providerID: "provider" },
+      content: [{ type: "text", id: "text_1", text: "Partial answer" }],
+      finish: "error",
+      time: { created: 2, completed: 3 },
+    }
+    const project = (error: { type: "unknown"; message: string; interrupted?: true }) =>
+      normalizeSessionMessages("ses_1", [user, { ...assistant, error }] as unknown as SessionMessageInfo[])
+
+    const interrupted = project({ type: "unknown", message, interrupted: true })
+    expect(interrupted.messages.at(-1)).toMatchObject({
+      error: { name: "MessageAbortedError", data: { message } },
+    })
+    expect(interrupted.parts.get("msg_assistant")).toEqual([
+      expect.objectContaining({ type: "text", text: "Partial answer" }),
+    ])
+    expect(project({ type: "unknown", message }).messages.at(-1)).toMatchObject({
+      error: { name: "UnknownError", data: { message } },
+    })
+  })
+
   test("projects a current shell message into a renderable standalone turn", () => {
     const source = [
       {
@@ -151,6 +326,15 @@ describe("normalizeSessionMessages", () => {
         }),
       }),
     ])
+    const assistant = result.messages[1]
+    const tool = result.parts.get(assistant.id)?.[0]
+    if (assistant.role !== "assistant" || tool?.type !== "tool") throw new Error("Missing projected Shell tool")
+    expect(isDirectShellToolForTurn(tool, assistant)).toBe(true)
+    expect(isDirectShellToolForTurn({ ...tool, sessionID: "ses_other" }, assistant)).toBe(false)
+    const compatibility = { ...assistant, id: "msg_shell_legacy", parentID: "msg_request" }
+    const legacyTool = { ...tool, messageID: compatibility.id, callID: "shell:msg_request" }
+    expect(isDirectShellToolForTurn(legacyTool, compatibility)).toBe(true)
+    expect(isDirectShellToolForTurn({ ...legacyTool, callID: "model-tool-call" }, compatibility)).toBe(false)
   })
 
   test("adapts current edit fields for the legacy edit renderer", () => {

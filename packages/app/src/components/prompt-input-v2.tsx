@@ -1,6 +1,5 @@
 import { ImagePreview } from "@arforge-ai/ui/image-preview"
 import { useDialog } from "@arforge-ai/ui/context/dialog"
-import { ProviderIcon } from "@arforge-ai/ui/provider-icon"
 import { ButtonV2 } from "@arforge-ai/ui/v2/button-v2"
 import { Icon } from "@arforge-ai/ui/v2/icon"
 import { KeybindV2 } from "@arforge-ai/ui/v2/keybind-v2"
@@ -8,13 +7,21 @@ import { TooltipV2 } from "@arforge-ai/ui/v2/tooltip-v2"
 import type { Prompt, ReferenceInfo } from "@arforge-ai/sdk/v2/client"
 import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { ModelSelectorPopoverV2 } from "@/components/dialog-select-model"
+import { ModelSelectorPopoverV2, type ModelSelectionBinding } from "@/components/dialog-select-model"
+import { chooserCopy } from "@/components/dialog-select-model-copy"
+import { useLocal } from "@/context/local"
 import { DialogSelectModelUnpaidV2 } from "@/components/dialog-select-model-unpaid-v2"
 import type { PromptInputProps } from "@/components/prompt-input/contracts"
+import {
+  captureModelComposerFocus,
+  captureModelEntry,
+  resolveModelBinding,
+} from "@/components/prompt-input/model-binding"
 import { normalizePromptHistoryEntry, promptLength, type PromptHistoryComment } from "@/components/prompt-input/history"
 import { createPersistedPromptInputHistory } from "@/components/prompt-input/history-store"
 import { promptDesignPlaceholder, promptPlaceholder } from "@/components/prompt-input/placeholder"
 import { createPromptSubmit } from "@/components/prompt-input/submit"
+import { guardDraftSubmission } from "@/pages/home-compose/home-draft-state"
 import {
   agentForPermissionMode,
   canUnifyAgentAndPermissionMode,
@@ -28,6 +35,7 @@ import { useLayout } from "@/context/layout"
 import { usePermission } from "@/context/permission"
 import type { SessionPermissionMode } from "@/context/permission-mode"
 import { type ImageAttachmentPart, usePrompt } from "@/context/prompt"
+import { hasPromptContent } from "@/context/prompt-state"
 import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
@@ -46,8 +54,11 @@ import {
 import { useControlCenterText } from "@/components/control-center/control-center-text"
 import {
   deprecatedReasoningVariant,
+  reasoningControlKey,
   reasoningControlOptions,
 } from "@/components/prompt-input/reasoning-options"
+import { agentMenuOptions } from "@/components/prompt-input/agent-options"
+import { useWorkspaceToastComposer } from "@/pages/layout/workspace-toasts"
 
 export type PromptInputV2ComposerProps = {
   class?: string
@@ -61,6 +72,8 @@ export type PromptInputV2ControllerProps = Omit<PromptInputProps, "class" | "edi
 export type PromptInputV2ComposerController = PromptInputV2Interaction & {
   readonly model: PromptInputProps["controls"]["model"]
   readonly goal?: PromptInputProps["goal"]
+  readonly agentUnavailable: () => string | undefined
+  readonly modelUnavailable: ModelSelectionBinding["unavailable"]
   readonly permissionMode: {
     readonly current: () => SessionPermissionMode
     readonly select: (mode: SessionPermissionMode) => Promise<void>
@@ -69,18 +82,59 @@ export type PromptInputV2ComposerController = PromptInputV2Interaction & {
 }
 
 export function PromptInputV2Composer(props: PromptInputV2ComposerProps) {
+  const toastComposer = useWorkspaceToastComposer()
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
   const controlCenterText = useControlCenterText()
+  const describe = (zh: string, en: string) => (language.locale().startsWith("zh") ? zh : en)
+  const local = useLocal()
+  const modelBinding = () => resolveModelBinding(props.controller.model.selection, local.model, local.modelSelection)
+  const openUnpaidModel = () => {
+    const controller = props.controller
+    const entry = captureModelEntry({ model: () => props.controller.model.selection, binding: modelBinding })
+    const restoreFocus = captureModelComposerFocus(
+      document.querySelector<HTMLElement>('[data-component="prompt-input"]'),
+      () => props.controller === controller && entry.current(),
+      controller.restoreFocus,
+    )
+    return dialog.show(
+      () => <DialogSelectModelUnpaidV2 model={entry.model} binding={entry.binding} />,
+      () => {
+        requestAnimationFrame(restoreFocus)
+      },
+    )
+  }
 
   useCommands(props)
   useEditHandler(props)
 
   return (
-    <div class="flex flex-col gap-3">
+    <div ref={toastComposer} class="flex flex-col gap-3">
+      <Show when={props.controller.agentUnavailable()}>
+        {(reason) => (
+          <div class="px-3 pb-2 text-13-regular text-text-base" role="status">
+            {reason()}
+          </div>
+        )}
+      </Show>
+      <Show when={props.controller.modelUnavailable()}>
+        {(reason) => (
+          <div class="px-3 pb-2 text-13-regular text-text-base" role="status" data-component="prompt-model-unavailable">
+            {chooserCopy(language.locale())[reason()]}
+          </div>
+        )}
+      </Show>
       <PromptInputV2
         controller={props.controller}
+        labels={{
+          removeAttachment: language.t("prompt.attachment.remove"),
+          agent: describe("选择代理", "Choose agent"),
+          model: language.t("command.model.choose"),
+          variant: describe("选择模型变体", "Choose model variant"),
+          dropFiles: language.t("prompt.dropzone.label"),
+          editor: describe("输入消息", "Prompt"),
+        }}
         hideAgentControl={props.controller.permissionMode.unifiesAgent()}
         borderUnderlay={props.borderUnderlay}
         class={props.class}
@@ -93,6 +147,10 @@ export function PromptInputV2Composer(props: PromptInputV2ComposerProps) {
           commands: language.t("palette.group.commands"),
           context: language.t("command.category.context"),
           shell: language.t("command.prompt.mode.shell"),
+          filesDescription: describe("添加图片、文档或代码文件", "Attach images, documents or code files"),
+          commandsDescription: describe("查找并运行已有命令", "Find and run available commands"),
+          contextDescription: describe("引用文件、代理和已有上下文", "Reference files, agents and available context"),
+          shellDescription: describe("切换到 Shell 命令输入", "Switch to shell command input"),
         }}
         modelControl={
           <PromptInputV2ModelControl
@@ -101,21 +159,45 @@ export function PromptInputV2Composer(props: PromptInputV2ComposerProps) {
             title={language.t("command.model.choose")}
             keybind={command.keybindParts("model.choose")}
             model={props.controller.model.selection}
-            providerID={props.controller.model.selection.current()?.provider?.id}
-            modelName={props.controller.model.selection.current()?.name ?? language.t("dialog.model.select.title")}
-            onClose={props.controller.restoreFocus}
-            onUnpaidClick={() =>
-              dialog.show(() => <DialogSelectModelUnpaidV2 model={props.controller.model.selection} />)
+            binding={modelBinding()}
+            modelName={
+              props.controller.model.selection.current()?.name ??
+              modelBinding()?.key()?.modelID ??
+              language.t("dialog.model.select.title")
             }
+            onClose={props.controller.restoreFocus}
+            onUnpaidClick={openUnpaidModel}
           />
         }
         permissionControl={
           <PromptInputV2Select
+            menuWidth={320}
             title={controlCenterText("Permission mode")}
             options={[
-              { id: "plan", label: controlCenterText("Plan / read-only") },
-              { id: "acceptEdits", label: controlCenterText("Accept edits") },
-              { id: "fullAccess", label: controlCenterText("Full access") },
+              {
+                id: "plan",
+                label: controlCenterText("Plan / read-only"),
+                description: describe(
+                  "读取与规划；禁止文件修改和命令执行",
+                  "Read and plan; file edits and commands are blocked",
+                ),
+              },
+              {
+                id: "acceptEdits",
+                label: controlCenterText("Accept edits"),
+                description: describe(
+                  "允许文件修改，其他操作按需确认",
+                  "Allow file edits; ask before other operations",
+                ),
+              },
+              {
+                id: "fullAccess",
+                label: controlCenterText("Full access"),
+                description: describe(
+                  "自动允许一般操作；保留强制人工确认",
+                  "Allow general operations; mandatory human confirmations remain",
+                ),
+              },
             ]}
             current={props.controller.permissionMode.current()}
             onSelect={(value) => void props.controller.permissionMode.select(value as SessionPermissionMode)}
@@ -193,6 +275,7 @@ const useCommands = (props: PromptInputV2ComposerProps) => {
 export function usePromptInputV2Controller(props: PromptInputV2ControllerProps): PromptInputV2ComposerController {
   const sdk = useSDK()
   const sync = useSync()
+  const local = useLocal()
   const files = useFile()
   const layout = useLayout()
   const comments = useComments()
@@ -235,13 +318,7 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
     if (mode() === "shell") return 0
     return prompt.context.items().filter((item) => !!item.comment?.trim()).length
   })
-  const blank = createMemo(() => {
-    const text = prompt
-      .current()
-      .map((part) => ("content" in part ? part.content : ""))
-      .join("")
-    return text.trim().length === 0 && attachments().length === 0 && commentCount() === 0
-  })
+  const blank = createMemo(() => !hasPromptContent(prompt.current()) && commentCount() === 0)
   const stopping = createMemo(() => working() && blank())
   const placeholder = createMemo(() =>
     promptPlaceholder({
@@ -252,12 +329,15 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       t: (key, params) => language.t(key as Parameters<typeof language.t>[0], params as never),
     }),
   )
-  const designPlaceholder = () => promptDesignPlaceholder(mode(), placeholder())
+  const designPlaceholder = () =>
+    promptDesignPlaceholder(mode(), placeholder(), (key) => language.t(key as Parameters<typeof language.t>[0]))
   const currentPermissionMode = () => {
     const id = props.controls.session.id
     return id ? permission.mode(id, sdk().directory) : permissionControl.draft
   }
-  const unifiesAgent = () => canUnifyAgentAndPermissionMode(props.controls.agents.options)
+  const unifiesAgent = () =>
+    !props.controls.agents.loading &&
+    canUnifyAgentAndPermissionMode(props.controls.agents.options, props.controls.agents.current)
   const setPermissionMode = async (next: SessionPermissionMode) => {
     const id = props.controls.session.id
     if (!id) {
@@ -364,33 +444,44 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
     if (!id) return permission.isAutoAcceptingDirectory(sdk().directory)
     return permission.isAutoAccepting(id, sdk().directory)
   })
-  const submission = createPromptSubmit({
-    prompt,
-    info,
-    imageAttachments: attachments,
-    commentCount,
-    autoAccept: accepting,
-    permissionMode: currentPermissionMode,
-    mode,
-    working,
-    editor: () => editor,
-    queueScroll: () => requestAnimationFrame(() => editor?.scrollIntoView({ block: "nearest" })),
-    promptLength,
-    addToHistory: (value, mode) => controller.addHistory(value, mode),
-    resetHistoryNavigation: () => controller.resetHistory(),
-    setMode: (next) => controller.dispatch({ type: next === "shell" ? "mode.shell" : "mode.normal" }),
-    setPopover: (popover) => {
-      if (!popover) controller.dispatch({ type: "popover.close" })
-    },
-    newSessionWorktree: () => props.newSessionWorktree,
-    onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
-    shouldQueue: props.shouldQueue,
-    onQueue: props.onQueue,
-    onAbort: props.onAbort,
-    onSubmit: props.onSubmit,
-    model: props.controls.model.selection,
-    goal: props.goal,
-  })
+  const modelUnavailable = () => {
+    const model = props.controls.model.selection
+    const binding = resolveModelBinding(model, local.model, local.modelSelection)
+    if (model.ready() && binding?.ready()) return binding.unavailable()
+  }
+  const canSubmit = () => props.controls.session.canSubmit?.() !== false && !modelUnavailable()
+  const submission = guardDraftSubmission(
+    createPromptSubmit({
+      prompt,
+      info,
+      imageAttachments: attachments,
+      commentCount,
+      autoAccept: accepting,
+      permissionMode: currentPermissionMode,
+      mode,
+      editor: () => editor,
+      queueScroll: () => requestAnimationFrame(() => editor?.scrollIntoView({ block: "nearest" })),
+      promptLength,
+      addToHistory: (value, mode) => controller.addHistory(value, mode),
+      resetHistoryNavigation: () => controller.resetHistory(),
+      setMode: (next) => controller.dispatch({ type: next === "shell" ? "mode.shell" : "mode.normal" }),
+      setPopover: (popover) => {
+        if (!popover) controller.dispatch({ type: "popover.close" })
+      },
+      newSessionWorktree: () => props.newSessionWorktree,
+      onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
+      shouldQueue: props.shouldQueue,
+      onQueue: props.onQueue,
+      captureQueue: props.captureQueue,
+      captureQueueDiscard: props.captureQueueDiscard,
+      onAbort: props.onAbort,
+      onSubmit: props.onSubmit,
+      model: props.controls.model.selection,
+      agentUnavailable: () => props.controls.agents.unavailable,
+      goal: props.goal,
+    }),
+    canSubmit,
+  )
 
   const referenceDescription = (reference: ReferenceInfo) =>
     reference.source.type === "git" ? reference.source.repository : reference.source.path
@@ -489,10 +580,25 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       keybind: command.keybindParts(item.id),
     })),
   )
-  const variants = createMemo(() => reasoningControlOptions(props.controls.model.selection.variant.list()))
+  const reportModelWriteError = (error: unknown) =>
+    showToast({
+      title: language.t("common.requestFailed"),
+      description: error instanceof Error ? error.message : String(error),
+    })
+  const setVariant = (value: string | undefined) => {
+    void Promise.resolve(props.controls.model.selection.variant.set(value)).catch(reportModelWriteError)
+  }
+  const variants = createMemo(() =>
+    reasoningControlOptions(
+      props.controls.model.selection.variant.list(),
+      props.controls.model.selection.current()?.variants,
+      language.locale(),
+    ),
+  )
   createEffect(() => {
+    if (!props.controls.model.selection.ready()) return
     const current = props.controls.model.selection.variant.current()
-    if (deprecatedReasoningVariant(current)) props.controls.model.selection.variant.set(undefined)
+    if (deprecatedReasoningVariant(current, props.controls.model.selection.variant.list())) setVariant(undefined)
   })
   const controller = createPromptInputV2Controller({
     store: () => prompt.capture().store,
@@ -511,12 +617,19 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
     commands,
     context,
     searchContextFiles: async (query) =>
-      (await files.searchFilesAndDirectories(query)).map((path) => ({
+      (await files.searchFileAndDirectoryEntries(query, { throwOnError: true })).map(({ path, type }) => ({
         id: `file:${path}`,
         kind: "file",
         label: path,
         path,
-        mention: { type: "file", path, content: `@${path}`, start: 0, end: 0 },
+        mention: {
+          type: "file",
+          path,
+          content: `@${path}`,
+          start: 0,
+          end: 0,
+          mime: type === "directory" ? "application/x-directory" : undefined,
+        },
       })),
     onContextRemove(item) {
       if (item?.commentID) comments.remove(item.path, item.commentID)
@@ -560,17 +673,26 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       get agent() {
         return props.controls.agents.visible && props.controls.agents.options.length > 0
           ? {
-              options: () => props.controls.agents.options.map((name) => ({ id: name, label: name })),
+              options: () =>
+                agentMenuOptions(props.controls.agents.options, props.controls.agents.available, language.locale()),
               current: () => props.controls.agents.current,
               onSelect: (value: string) => props.controls.agents.select(value),
               keybind: () => command.keybindParts("agent.cycle"),
+              scope: () => JSON.stringify([sdk().scope, sdk().directory, props.controls.session.id ?? ""]),
+              configure: {
+                label: () => (language.locale().startsWith("zh") ? "代理可见性设置" : "Agent visibility settings"),
+                run: () => command.trigger("settings.open"),
+              },
             }
           : undefined
       },
       variant: {
         options: () => variants().map(({ id, label }) => ({ id, label })),
-        current: () => props.controls.model.selection.variant.current() ?? "default",
-        onSelect: (value) => props.controls.model.selection.variant.set(value === "default" ? undefined : value),
+        current: () => reasoningControlKey(props.controls.model.selection.variant.current()),
+        onSelect: (value) => {
+          const option = variants().find((item) => item.id === value)
+          if (option) setVariant(option.value)
+        },
         keybind: () => command.keybindParts("model.variant.cycle"),
       },
       submit: {
@@ -581,8 +703,12 @@ export function usePromptInputV2Controller(props: PromptInputV2ControllerProps):
       },
     },
   })
+  const canSubmitContent = controller.canSubmit
+  controller.canSubmit = () => canSubmit() && canSubmitContent()
   Object.defineProperty(controller, "model", { get: () => props.controls.model })
   Object.defineProperty(controller, "goal", { get: () => props.goal })
+  Object.defineProperty(controller, "agentUnavailable", { value: () => props.controls.agents.unavailable })
+  Object.defineProperty(controller, "modelUnavailable", { value: modelUnavailable })
   Object.defineProperty(controller, "permissionMode", {
     get: () => ({ current: currentPermissionMode, select: selectPermissionMode, unifiesAgent }),
   })
@@ -595,7 +721,7 @@ function PromptInputV2ModelControl(props: {
   title: string
   keybind: string[]
   model: PromptInputV2ComposerController["model"]["selection"]
-  providerID?: string
+  binding?: NonNullable<PromptInputV2ComposerController["model"]["selection"]["binding"]>
   modelName: string
   onClose: () => void
   onUnpaidClick: () => void
@@ -603,15 +729,6 @@ function PromptInputV2ModelControl(props: {
   const shouldAnimate = createMemo<boolean>((previous) => previous ?? props.loading)
   const content = () => (
     <>
-      <Show when={props.providerID}>
-        {(providerID) => (
-          <ProviderIcon
-            id={providerID()}
-            class="size-4 shrink-0 opacity-40 group-hover:opacity-100 transition-opacity duration-150"
-            style={{ "will-change": "opacity", transform: "translateZ(0)" }}
-          />
-        )}
-      </Show>
       <span class="truncate leading-4">{props.modelName}</span>
       <span class="-ml-0.5 -mr-1 flex shrink-0">
         <Icon name="chevron-down" />
@@ -630,38 +747,26 @@ function PromptInputV2ModelControl(props: {
           </>
         }
       >
-        <Show
-          when={props.paid}
-          fallback={
-            <ButtonV2
-              data-action="prompt-model"
-              variant="ghost-muted"
-              size="normal"
-              class="min-w-0 max-w-[220px] justify-start ![font-weight:440] group"
-              classList={{ "animate-in fade-in": shouldAnimate() }}
-              style={{ height: "28px" }}
-              onClick={props.onUnpaidClick}
-            >
-              {content()}
-            </ButtonV2>
-          }
+        <ModelSelectorPopoverV2
+          model={props.model}
+          binding={props.binding}
+          canOpen={props.paid || props.model.list().length === 0}
+          onOpenBlocked={props.onUnpaidClick}
+          triggerAs={ButtonV2}
+          triggerProps={{
+            variant: "ghost-muted",
+            size: "normal",
+            style: { height: "32px" },
+            class: "min-w-0 max-w-[245px] justify-start ![font-weight:400] group",
+            classList: { "animate-in fade-in": shouldAnimate() },
+            "data-action": "prompt-model",
+            type: "button",
+            "aria-label": props.title + ": " + props.modelName,
+          }}
+          onClose={props.onClose}
         >
-          <ModelSelectorPopoverV2
-            model={props.model}
-            triggerAs={ButtonV2}
-            triggerProps={{
-              variant: "ghost-muted",
-              size: "normal",
-              style: { height: "28px" },
-              class: "min-w-0 max-w-[220px] justify-start ![font-weight:440] group",
-              classList: { "animate-in fade-in": shouldAnimate() },
-              "data-action": "prompt-model",
-            }}
-            onClose={props.onClose}
-          >
-            {content()}
-          </ModelSelectorPopoverV2>
-        </Show>
+          {content()}
+        </ModelSelectorPopoverV2>
       </TooltipV2>
     </Show>
   )

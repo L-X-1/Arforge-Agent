@@ -14,6 +14,43 @@
   background-color: var(--v2-overlay-simple-overlay-hover);
 }
 
+/* The V2 main surface begins on a fractional pixel below the titlebar. Keep
+   its dark underlay continuous through that boundary so rounded surfaces do
+   not expose the translucent titlebar material at their corner pixels. */
+[data-slot="titlebar-v2"] {
+  box-shadow: var(--arforge-inner-highlight), inset 0 -1px 0 var(--v2-background-bg-deep);
+}
+
+[data-component="workspace-titlebar-content"] {
+  container: workspace-titlebar / inline-size;
+}
+
+[data-component="menu-v2-content"].titlebar-session-tabs-menu,
+[data-component="dropdown-menu-content"].session-titlebar-actions-menu[role="menu"] {
+  max-height: min(calc(100dvh - 16px), var(--kb-popper-content-available-height, 100dvh));
+  overflow-y: auto;
+}
+
+.session-titlebar-menu [data-slot="session-titlebar-menu-compact"] {
+  display: none;
+}
+
+@container workspace-titlebar (max-width: 480px) {
+  .session-titlebar-menu {
+    inline-size: 32px;
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .session-titlebar-menu :is([data-slot="session-titlebar-menu-label"], .session-titlebar-menu-chevron) {
+    display: none;
+  }
+
+  .session-titlebar-menu [data-slot="session-titlebar-menu-compact"] {
+    display: inline-flex;
+  }
+}
+
 [data-slot="titlebar-tab-item"]
   [data-component="icon-button-v2"]:is(:focus-visible, [data-state="focus"]):not(:disabled) {
   opacity: 1;

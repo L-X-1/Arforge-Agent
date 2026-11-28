@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
+import { copyTextUsingSelection } from "@/utils/copy-text-selection"
 import { Persist, persisted } from "@/utils/persist"
 import { showToast } from "@/utils/toast"
 
@@ -121,6 +122,37 @@ const showRequestError = (language: ReturnType<typeof useLanguage>, err: unknown
   })
 }
 
+export async function copyWorkspacePath(directory: string, language: ReturnType<typeof useLanguage>) {
+  if (!directory) return
+
+  let copied = false
+  try {
+    const clipboard = navigator.clipboard
+    if (clipboard?.writeText) {
+      await clipboard.writeText(directory)
+      copied = true
+    }
+  } catch {
+    // A browser may expose Clipboard but deny writes. Try the selection path below.
+  }
+
+  if (!copied && !copyTextUsingSelection(directory)) {
+    showToast({
+      variant: "error",
+      title: language.t("common.requestFailed"),
+      description: language.t("session.header.open.copyPathFailed"),
+    })
+    return
+  }
+
+  showToast({
+    variant: "success",
+    icon: "circle-check",
+    title: language.t("session.share.copy.copied"),
+    description: directory,
+  })
+}
+
 export function useOpenInApp(input: { directory: () => string }) {
   const platform = usePlatform()
   const server = useServer()
@@ -199,21 +231,7 @@ export function useOpenInApp(input: { directory: () => string }) {
       })
   }
 
-  const copyPath = () => {
-    const directory = input.directory()
-    if (!directory) return
-    navigator.clipboard
-      .writeText(directory)
-      .then(() => {
-        showToast({
-          variant: "success",
-          icon: "circle-check",
-          title: language.t("session.share.copy.copied"),
-          description: directory,
-        })
-      })
-      .catch((err: unknown) => showRequestError(language, err))
-  }
+  const copyPath = () => void copyWorkspacePath(input.directory(), language)
 
   return {
     canOpen,

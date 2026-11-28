@@ -14,12 +14,9 @@ import { AttentionSoundName, type TuiConfig } from "./config"
 import { Schema } from "effect"
 import stripAnsi from "strip-ansi"
 import * as TuiAudio from "./audio"
-import defaultSoundPath from "@arforge-ai/ui/audio/bip-bop-01.mp3" with { type: "file" }
-import questionSoundPath from "@arforge-ai/ui/audio/bip-bop-03.mp3" with { type: "file" }
-import permissionSoundPath from "@arforge-ai/ui/audio/staplebops-06.mp3" with { type: "file" }
-import errorSoundPath from "@arforge-ai/ui/audio/nope-03.mp3" with { type: "file" }
-import doneSoundPath from "@arforge-ai/ui/audio/bip-bop-01.mp3" with { type: "file" }
-import subagentDoneSoundPath from "@arforge-ai/ui/audio/yup-01.mp3" with { type: "file" }
+import completeSoundPath from "@arforge-ai/ui/audio/soft-glass-complete.wav" with { type: "file" }
+import permissionSoundPath from "@arforge-ai/ui/audio/soft-glass-permission.wav" with { type: "file" }
+import errorSoundPath from "@arforge-ai/ui/audio/soft-glass-error.wav" with { type: "file" }
 
 type FocusState = "unknown" | "focused" | "blurred"
 
@@ -48,12 +45,12 @@ const BUILTIN_PACK: RegisteredSoundPack = {
   name: "Arforge Default",
   builtin: true,
   sounds: {
-    default: defaultSoundPath,
-    question: questionSoundPath,
+    default: completeSoundPath,
+    question: permissionSoundPath,
     permission: permissionSoundPath,
     error: errorSoundPath,
-    done: doneSoundPath,
-    subagent_done: subagentDoneSoundPath,
+    done: completeSoundPath,
+    subagent_done: completeSoundPath,
   },
 }
 

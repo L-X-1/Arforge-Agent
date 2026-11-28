@@ -4,18 +4,22 @@ import * as http from "node:http"
 import { createServer } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
-import type { Event } from "electron"
-import { app } from "electron"
+import type { BrowserWindow, Event } from "electron"
+import { app, dialog } from "electron"
 
 import { Deferred, Effect, Fiber } from "effect"
 import contextMenu from "electron-context-menu"
+import { createFileNativeActionJournal, createNativeActionRuntime } from "@arforge-ai/core/runtime/native-action"
 
 import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
 import { APP_IDS, APP_NAMES, CHANNEL } from "./constants"
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand } from "./ipc"
-import { forwardInitializationFailure } from "./initialization"
+import { forwardInitializationFailure, readyLocalServer } from "./initialization"
+import { createQuitCoordinator, createStartupGate } from "./lifecycle"
+import { isolatedRuntimeEnv, shouldRunLegacyProfileMigration } from "./isolation-env"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
 import { parseMarkdown } from "./markdown"
 import { createMenu } from "./menu"
@@ -36,6 +40,8 @@ import { setupAutoUpdater, showUpdaterDialog } from "./updater"
 import { safeWebContentsURL } from "./window-state"
 import {
   getLastFocusedWindow,
+  hasMainWindows,
+  closeMainWindowsForQuit,
   registerRendererProtocol,
   setRelaunchHandler,
   setAppQuitting,
@@ -50,6 +56,9 @@ import { migrate } from "./migrate"
 import { shouldDisableHardwareAcceleration } from "./rendering"
 import { resolveRelaunchOptions } from "./relaunch"
 import { cleanupStoreFiles } from "./store-cleanup"
+import { desktopProfile } from "./profile"
+import { dispatchDesktopEntry } from "./postgres-maintenance"
+import { postgresMaintenanceCopy } from "./postgres-maintenance-copy"
 
 const TEST_ONBOARDING = process.env.ARFORGE_TEST_ONBOARDING === "1"
 const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
@@ -84,8 +93,8 @@ function emitDeepLinks(urls: string[]) {
 async function killSidecar() {
   if (!server) return
   const current = server
-  server = null
   await current.stop()
+  if (server === current) server = null
 }
 
 function ensureLoopbackNoProxy() {
@@ -111,19 +120,15 @@ function ensureLoopbackNoProxy() {
 const main = Effect.gen(function* () {
   contextMenu({ showSaveImageAs: true, showLookUpSelection: false, showSearchWithGoogle: false })
 
-  // on macOS apps run in `/` which can cause issues with ripgrep
-  try {
-    process.chdir(homedir())
-  } catch {}
-
-  process.env.ARFORGE_DISABLE_EMBEDDED_WEB_UI = "true"
-
-  const appId = app.isPackaged ? APP_IDS[CHANNEL] : "ai.arforge.desktop.dev"
   const acceptanceUserData = app.commandLine.getSwitchValue("user-data-dir")
   const isolatedAcceptanceInstance =
     process.env.ARFORGE_DESKTOP_ISOLATED_ACCEPTANCE === "1" &&
     isAbsolute(acceptanceUserData) &&
     resolve(acceptanceUserData) === acceptanceUserData
+
+  process.env.ARFORGE_DISABLE_EMBEDDED_WEB_UI = "true"
+
+  const appId = app.isPackaged ? APP_IDS[CHANNEL] : "ai.arforge.desktop.dev"
   const onboardingTestRoot = ((): string | undefined => {
     if (!TEST_ONBOARDING) return
 
@@ -141,16 +146,44 @@ const main = Effect.gen(function* () {
   })()
   app.setName(app.isPackaged ? APP_NAMES[CHANNEL] : "Arforge Dev")
   app.setAppUserModelId(appId)
+  const profile = desktopProfile({
+    appData: app.getPath("appData"),
+    appId,
+    commandLineUserData: acceptanceUserData,
+    environmentUserData: process.env.ARFORGE_DESKTOP_USER_DATA_DIR,
+  })
   app.setPath(
     "userData",
     isolatedAcceptanceInstance
       ? acceptanceUserData
       : onboardingTestRoot
         ? join(onboardingTestRoot, "desktop")
-        : join(app.getPath("appData"), appId),
+        : profile.userData,
   )
   if (isolatedAcceptanceInstance) app.setPath("sessionData", join(acceptanceUserData, "session"))
   else if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
+  else if (profile.sessionData) app.setPath("sessionData", profile.sessionData)
+  if (profile.documents && !onboardingTestRoot) {
+    mkdirSync(profile.documents, { recursive: true })
+    app.setPath("documents", profile.documents)
+  }
+  const portableHome = profile.sessionData && process.env.ARFORGE_HOME ? resolve(process.env.ARFORGE_HOME) : undefined
+  if (!isolatedAcceptanceInstance) {
+    if (portableHome) {
+      mkdirSync(portableHome, { recursive: true })
+      process.chdir(portableHome)
+    } else {
+      // Keep the established normal launch directory when no portable profile is selected.
+      try {
+        process.chdir(homedir())
+      } catch {}
+    }
+  }
+  if (isolatedAcceptanceInstance) {
+    const isolatedEnv = isolatedRuntimeEnv(acceptanceUserData)
+    for (const directory of Object.values(isolatedEnv)) mkdirSync(directory, { recursive: true })
+    Object.assign(process.env, isolatedEnv)
+  }
   initializeOldLayoutEligibility(app.getPath("userData"))
   logger = initLogging()
   initCrashReporter()
@@ -170,24 +203,46 @@ const main = Effect.gen(function* () {
       },
     },
   )
+  const startupGate = createStartupGate()
   const stopSidecars = async () => {
-    await killSidecar()
-    wslServers.stopAll()
+    startupGate.close()
+    await Promise.all([killSidecar(), wslServers.stopAll()])
   }
-  const relaunch = () => {
+  const shutdownFailure = (error: unknown) => {
+    logger.error("owned backend shutdown failed", error)
+    dialog.showErrorBox(
+      "Arforge could not finish shutting down",
+      "An owned backend has not exited. Close active terminals and retry Quit. Your other applications and shared services were not stopped.",
+    )
+  }
+  const shutdown = createQuitCoordinator({ stop: stopSidecars, quit: () => app.quit(), onError: shutdownFailure })
+  let preparingQuit: Promise<void> | undefined
+  const relaunch = (unavailableWindow?: BrowserWindow) => {
+    if (preparingQuit || shutdown.requested) return
     setAppQuitting()
-    void stopSidecars().finally(() => {
-      app.relaunch(
-        resolveRelaunchOptions({
-          isPackaged: app.isPackaged,
-          execPath: process.execPath,
-          appPath: app.getAppPath(),
-          argv: process.argv,
-          devHostExecPath: process.env.ARFORGE_DESKTOP_DEV_HOST_EXEC_PATH,
-        }),
+    preparingQuit = closeMainWindowsForQuit(unavailableWindow)
+      .then(
+        async (closed) => {
+          if (!closed) return
+          await shutdown.stop()
+          app.relaunch(
+            resolveRelaunchOptions({
+              isPackaged: app.isPackaged,
+              execPath: process.execPath,
+              appPath: app.getAppPath(),
+              argv: process.argv,
+              devHostExecPath: process.env.ARFORGE_DESKTOP_DEV_HOST_EXEC_PATH,
+            }),
+          )
+          app.exit(0)
+        },
+        () => undefined, // The window owner already surfaced the close failure.
       )
-      app.exit(0)
-    })
+      .catch(shutdownFailure)
+      .finally(() => {
+        preparingQuit = undefined
+        setAppQuitting(false)
+      })
   }
 
   try {
@@ -208,14 +263,15 @@ const main = Effect.gen(function* () {
   app.commandLine.appendSwitch("proxy-bypass-list", "<-loopback>")
   const features = app.commandLine.getSwitchValue("enable-features")
   app.commandLine.appendSwitch("enable-features", features ? `${jsCallStackFeature},${features}` : jsCallStackFeature)
-  if (!app.isPackaged) app.commandLine.appendSwitch("remote-debugging-port", "9222")
+  if (!app.isPackaged && !app.commandLine.hasSwitch("remote-debugging-port"))
+    app.commandLine.appendSwitch("remote-debugging-port", "9222")
 
   if (!isolatedAcceptanceInstance && !app.requestSingleInstanceLock()) {
     app.quit()
     return
   }
 
-  preferAppEnv(app.getPath("userData"))
+  preferAppEnv(app.getPath("userData"), { isolated: isolatedAcceptanceInstance })
 
   app.on("second-instance", (_event: Event, argv: string[]) => {
     const urls = argv.filter((arg: string) => arg.startsWith("arforge://"))
@@ -236,15 +292,32 @@ const main = Effect.gen(function* () {
     emitDeepLinks([url])
   })
 
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
+    if (preparingQuit) {
+      event.preventDefault()
+      return
+    }
+    if (hasMainWindows()) {
+      event.preventDefault()
+      setAppQuitting()
+      preparingQuit = closeMainWindowsForQuit().then(
+        (closed) => {
+          preparingQuit = undefined
+          if (closed) app.quit()
+          else setAppQuitting(false)
+        },
+        () => {
+          preparingQuit = undefined
+          setAppQuitting(false)
+        },
+      )
+      return
+    }
     setAppQuitting()
-    void stopSidecars()
+    shutdown.beforeQuit(event)
   })
 
-  app.on("will-quit", () => {
-    setAppQuitting()
-    void stopSidecars()
-  })
+  app.on("window-all-closed", () => app.quit())
 
   app.on("child-process-gone", (_event, details) => {
     writeLog("utility", "child process gone", { details }, "error")
@@ -254,14 +327,12 @@ const main = Effect.gen(function* () {
     writeLog("window", "app render process gone", { url: safeWebContentsURL(webContents), details }, "error")
   })
 
-  setRelaunchHandler(() => {
-    relaunch()
-  })
+  setRelaunchHandler(relaunch)
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
       setAppQuitting()
-      void stopSidecars().finally(() => app.exit(0))
+      void shutdown.stop().then(() => app.exit(0), shutdownFailure)
     })
   }
 
@@ -269,7 +340,13 @@ const main = Effect.gen(function* () {
 
   yield* Effect.promise(() => app.whenReady())
 
-  if (!TEST_ONBOARDING) migrate()
+  if (
+    shouldRunLegacyProfileMigration({
+      isolatedAcceptance: isolatedAcceptanceInstance,
+      onboardingTest: TEST_ONBOARDING,
+    })
+  )
+    migrate()
   yield* Effect.promise(() => cleanupStoreFiles(app.getPath("userData"))).pipe(
     Effect.tap((result) =>
       Effect.sync(() => {
@@ -287,7 +364,17 @@ const main = Effect.gen(function* () {
   registerRendererProtocol()
   setDockIcon()
   const updater = setupAutoUpdater(stopSidecars)
+  const nativeActions = createNativeActionRuntime({
+    journal: createFileNativeActionJournal(join(app.getPath("userData"), "native-actions.jsonl")),
+  })
+  const recoveredNativeActions = yield* Effect.promise(() => nativeActions.recover())
+  if (recoveredNativeActions.length > 0)
+    logger.warn("native actions require recovery after the previous main-process lifecycle", {
+      count: recoveredNativeActions.length,
+      actionIDs: recoveredNativeActions.map((receipt) => receipt.actionID),
+    })
   registerIpcHandlers({
+    nativeActions,
     killSidecar: () => killSidecar(),
     relaunch,
     awaitInitialization: Effect.fnUntraced(
@@ -302,8 +389,9 @@ const main = Effect.gen(function* () {
     consumeInitialDeepLinks: () => pendingDeepLinks.splice(0),
     getDefaultServerUrl: () => getDefaultServerUrl(),
     setDefaultServerUrl: (url) => setDefaultServerUrl(url),
-    isFirstLaunchOnboardingPending,
-    finishFirstLaunchOnboarding,
+    isFirstLaunchOnboardingPending: () => (isolatedAcceptanceInstance ? false : isFirstLaunchOnboardingPending()),
+    finishFirstLaunchOnboarding: (createDefaultProject) =>
+      isolatedAcceptanceInstance ? null : finishFirstLaunchOnboarding(createDefaultProject),
     isOldLayoutEligible,
     getDisplayBackend: async () => null,
     getRenderingMode: () => (hardwareAccelerationDisabled ? "software" : "hardware"),
@@ -317,7 +405,7 @@ const main = Effect.gen(function* () {
     exportDebugLogs: () => exportDebugLogs(),
     recordFatalRendererError: (error) => writeLog("renderer", "fatal renderer error", { ...error }, "error"),
   })
-  registerWslIpcHandlers(wslServers)
+  registerWslIpcHandlers(wslServers, nativeActions)
   yield* Effect.promise(() => startNetLog()).pipe(
     Effect.catch((error) =>
       Effect.sync(() => {
@@ -365,50 +453,70 @@ const main = Effect.gen(function* () {
 
     logger.log("spawning sidecar", { url })
     const { listener, health } = yield* Effect.promise(() =>
-      spawnLocalServer(hostname, port, username, password, {
-        userDataPath: app.getPath("userData"),
-        onStdout: (message) => writeLog("server", "stdout", { message }),
-        onStderr: (message) => writeLog("server", "stderr", { message }, "warn"),
-        onExit: (code) => writeLog("utility", "sidecar exited", { code }, "warn"),
-      }),
+      startupGate.start(
+        () => {
+          const windows = restoreMainWindows()
+          if (windows.length)
+            createMenu({
+              trigger: (id) => {
+                const win = getLastFocusedWindow()
+                if (win) sendMenuCommand(win, id)
+              },
+              relaunch,
+            })
+        },
+        () =>
+          spawnLocalServer(hostname, port, username, password, {
+            userDataPath: app.getPath("userData"),
+            onListener: (listener) => {
+              server = listener
+            },
+            onStdout: (message) => writeLog("server", "stdout", { message }),
+            onStderr: (message) => writeLog("server", "stderr", { message }, "warn"),
+            onExit: (code) => writeLog("utility", "sidecar exited", { code }, "warn"),
+          }),
+      ),
     )
     server = listener
-    yield* Deferred.succeed(serverReady, {
-      url,
-      username,
-      password,
-    })
+    const initialized = yield* Effect.promise(() =>
+      readyLocalServer(
+        { listener, health },
+        {
+          url,
+          username,
+          password,
+        },
+      ),
+    )
+    yield* Deferred.succeed(serverReady, initialized)
 
     if (process.platform === "win32") {
       void wslServers.initialize().catch((error) => logger.error("wsl server initialization failed", error))
     }
 
-    yield* Effect.promise(() => health.wait).pipe(
-      Effect.timeout("30 seconds"),
-      Effect.catch((e) =>
-        Effect.sync(() => {
-          logger.error("sidecar health check failed", e.toString())
-        }),
-      ),
-    )
-
     logger.log("loading task finished")
   }).pipe(forwardInitializationFailure(serverReady), Effect.forkChild)
 
   yield* Fiber.await(loadingTask)
-
-  const windows = restoreMainWindows()
-  if (windows.length) {
-    createMenu({
-      trigger: (id) => {
-        const win = getLastFocusedWindow()
-        if (win) sendMenuCommand(win, id)
-      },
-      relaunch: () => {
-        relaunch()
-      },
-    })
-  }
 })
 
-Effect.runFork(main)
+dispatchDesktopEntry({
+  argv: process.argv,
+  normal: () => {
+    Effect.runFork(main)
+  },
+  maintenance: (mode) => {
+    void import("./postgres-maintenance-main")
+      .then(({ runPostgresMaintenance }) =>
+        runPostgresMaintenance(mode, fileURLToPath(new URL("./postgres-maintenance-worker.js", import.meta.url))),
+      )
+      .catch(() => {
+        void app.whenReady().then(() => {
+          const copy = postgresMaintenanceCopy(app.getLocale())
+          dialog.showErrorBox(copy.title, copy.startupFailed)
+          // A live owned utility is retained by its controller on cleanup failure.
+          app.exit(1)
+        })
+      })
+  },
+})

@@ -1,4 +1,5 @@
-import { createEffect, on, type Accessor } from "solid-js"
+import { createEffect, createResource, on, untrack, type Accessor } from "solid-js"
+import { capturePromptEditorSelection, restorePromptEditorSelection, promptInputIsComposing, type PromptEditorSelection } from "./editor-selection"
 import { createStore, reconcile } from "solid-js/store"
 import { useFilteredList } from "@arforge-ai/ui/hooks"
 import { createPromptInputV2Attachments, type PromptInputV2AttachmentConfig } from "./attachments"
@@ -24,6 +25,8 @@ export type PromptInputV2SelectControl = {
   current: Accessor<string>
   onSelect: (id: string) => void
   keybind?: Accessor<string[]>
+  scope?: Accessor<string>
+  configure?: { label: Accessor<string>; run: () => void }
 }
 
 export type PromptInputV2ViewConfig = {
@@ -70,11 +73,15 @@ export function createPromptInputV2Controller(input: {
   attachments?: PromptInputV2AttachmentConfig
 }) {
   let editor: HTMLElement | undefined
+  let savedSelection: PromptEditorSelection | undefined
   let fileInput: HTMLInputElement | undefined
   const draft = createPromptInputV2Store(input.store)
   const [state, setState] = input.state ?? createPromptInputV2State()
   if (input.identity) {
-    createEffect(on(input.identity, () => setState(reconcile(createPromptInputV2InteractionState())), { defer: true }))
+    createEffect(on(input.identity, () => {
+      savedSelection = undefined
+      setState(reconcile(createPromptInputV2InteractionState()))
+    }, { defer: true }))
   }
   function addPart(part: PromptInputV2PersistedState["prompt"][number]) {
     if (part.type === "image") return false
@@ -88,11 +95,7 @@ export function createPromptInputV2Controller(input: {
   const attachments = input.attachments
     ? createPromptInputV2Attachments({
         ...input.attachments,
-        capture: () => ({
-          current: () => draft.state.prompt,
-          cursor: () => draft.state.cursor,
-          set: draft.setPrompt,
-        }),
+        capture: draft.capture,
         editor: () => editor,
         focusEditor: () => editor?.focus(),
         addPart,
@@ -106,13 +109,27 @@ export function createPromptInputV2Controller(input: {
     }
     attachments.pick(() => fileInput?.click())
   }
+  const contextQuery = () => state.popover.type === "context" && state.popover.query.trim() ? state.popover.query : false
+  const [fileSearch, { refetch: refetchFiles }] = createResource(contextQuery, async (query) => {
+    const identity = input.identity?.()
+    try {
+      return { identity, items: await input.searchContextFiles(query), failed: false }
+    } catch {
+      return { identity, items: [], failed: true }
+    }
+  })
+  const currentFileSearch = () => {
+    if (!contextQuery() || fileSearch.loading) return
+    const result = fileSearch()
+    if (result?.identity === input.identity?.()) return result
+  }
+  const fileSearchFailed = () => currentFileSearch()?.failed === true
   const contextList = useFilteredList<PromptInputV2Suggestion>({
-    items: async (query) => {
+    items: () => {
       const fixed = input.context().filter((item) => item.kind !== "file")
       const recent = input.context().filter((item) => item.kind === "file" && item.recent)
-      if (!query.trim()) return [...fixed, ...recent]
       const seen = new Set(recent.map((item) => item.id))
-      const files = (await input.searchContextFiles(query)).filter((item) => !seen.has(item.id))
+      const files = currentFileSearch()?.items.filter((item) => !seen.has(item.id)) ?? []
       return [...fixed, ...recent, ...files]
     },
     key: (item) => item.id,
@@ -186,6 +203,8 @@ export function createPromptInputV2Controller(input: {
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // IME owns Enter, Escape, arrows and shortcuts until composition commits.
+    if (promptInputIsComposing(event)) return true
     if (
       state.mode === "normal" &&
       (event.metaKey || event.ctrlKey) &&
@@ -243,10 +262,14 @@ export function createPromptInputV2Controller(input: {
     dispatch({ type: "popover.results", ids })
   })
 
-  const restoreFocus = (cursor = draft.state.cursor ?? promptLength(draft.state.prompt)) => {
+  const restoreFocus = (cursor?: number) => {
+    const identity = input.identity?.()
     requestAnimationFrame(() => {
-      editor?.focus()
-      setEditorCursor(editor, cursor)
+      if (input.identity && input.identity() !== identity) return
+      if (!editor?.isConnected) return
+      editor.focus({ preventScroll: true })
+      if (cursor === undefined && restorePromptEditorSelection(editor, savedSelection)) return
+      setEditorCursor(editor, cursor ?? draft.state.cursor ?? promptLength(draft.state.prompt))
     })
   }
 
@@ -293,6 +316,13 @@ export function createPromptInputV2Controller(input: {
     state,
     view: input.view,
     suggestions,
+    fileSearchFailed,
+    fileSearchPending: () => !!contextQuery() && fileSearch.loading,
+    retryFileSearch() {
+      if (!fileSearchFailed()) return
+      restoreFocus()
+      void refetchFiles()
+    },
     dispatch,
     onKeyDown,
     value() {
@@ -327,9 +357,21 @@ export function createPromptInputV2Controller(input: {
     removeAttachment(id: string) {
       draft.removeAttachment(id)
     },
+    attachmentsPending: draft.attachmentsPending,
+    publishAttachmentReadIssues() {
+      if (!attachments) return
+      const issues = draft.takeAttachmentReadIssues()
+      untrack(() => issues.forEach(attachments.publishReadIssue))
+    },
     canSubmit() {
+      if (draft.attachmentsPending()) return false
       const persisted = draft.state
-      if (persisted.prompt.some((part) => part.type === "image")) return true
+      if (
+        persisted.prompt.some(
+          (part) => part.type === "image" || (part.type === "file" && part.source?.type === "resource"),
+        )
+      )
+        return true
       if (persisted.context.items.some((item) => !!item.comment?.trim())) return true
       return persisted.prompt.some((part) => "content" in part && !!part.content.trim())
     },
@@ -338,6 +380,9 @@ export function createPromptInputV2Controller(input: {
       input.onEditor?.(element)
     },
     restoreFocus,
+    captureSelection() {
+      savedSelection = capturePromptEditorSelection(editor) ?? savedSelection
+    },
     onInput(value: string, prompt?: PromptInputV2PersistedState["prompt"], cursor?: number) {
       if (prompt) draft.setPrompt(prompt, cursor)
       dispatch({ type: "input.changed", value, persist: !prompt })
@@ -358,6 +403,7 @@ export function createPromptInputV2Controller(input: {
       dispatch({ type: "mode.normal" })
     },
     submit() {
+      if (draft.attachmentsPending()) return
       input.view.submit.onSubmit()
       dispatch({ type: "popover.close" })
     },
@@ -424,7 +470,10 @@ export function createPromptInputV2Controller(input: {
       fileInput = element
     },
     addAttachments(files: File[]) {
-      if (attachments) void attachments.addAttachments(files)
+      return attachments?.addPickedAttachments(files)
+    },
+    cancelAttachmentPicker() {
+      attachments?.cancelPicker()
     },
     setQuery(value: string) {
       dispatch({ type: "popover.query", value })

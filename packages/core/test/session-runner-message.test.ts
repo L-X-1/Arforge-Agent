@@ -14,6 +14,80 @@ const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)
 const model = Model.make({ id: "model", provider: "provider", route: OpenAIChat.route })
 
 describe("toLLMMessages", () => {
+  test("keeps ordinary PNG/PDF attachments while MCP references await governed tool results", () => {
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("resource-reference"),
+          type: "user",
+          text: "@manual",
+          time: { created },
+          files: [
+            FileAttachment.make({
+              uri: "evidence://manual",
+              mime: "text/plain",
+              resource: { server: "manual-server", uri: "evidence://manual" },
+            }),
+            FileAttachment.make({ uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" }),
+            FileAttachment.make({ uri: "data:application/pdf;base64,aGVsbG8=", mime: "application/pdf" }),
+          ],
+        }),
+      ],
+      model,
+    )
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "@manual" },
+      expect.objectContaining({ type: "media", mediaType: "image/png", data: "data:image/png;base64,aGVsbG8=" }),
+      expect.objectContaining({
+        type: "media",
+        mediaType: "application/pdf",
+        data: "data:application/pdf;base64,aGVsbG8=",
+      }),
+    ])
+    expect(JSON.stringify(messages)).not.toContain("evidence://manual")
+  })
+
+  test("projects local tool errors as stable model-readable text", () => {
+    const messages = toLLMMessages(
+      [
+        SessionMessage.Assistant.make({
+          id: id("assistant-local-error"),
+          type: "assistant",
+          agent: "build",
+          model: { id: ModelV2.ID.make("model"), providerID: ProviderV2.ID.make("provider") },
+          content: [
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "local-error",
+              name: "write",
+              state: SessionMessage.ToolStateError.make({
+                status: "error",
+                input: { path: "README.md" },
+                error: { type: "unknown", message: "Tool execution interrupted" },
+                content: [],
+                structured: {},
+              }),
+              time: { created, completed: created },
+            }),
+          ],
+          finish: "error",
+          error: { type: "unknown", message: "Tool execution interrupted" },
+          time: { created, completed: created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[1]?.content).toEqual([
+      {
+        type: "tool-result",
+        id: "local-error",
+        name: "write",
+        result: { type: "error", value: "Tool execution interrupted" },
+      },
+    ])
+  })
+
   test("omits empty assistant turns", () => {
     const assistant = (value: string, content: SessionMessage.Assistant["content"]) =>
       SessionMessage.Assistant.make({

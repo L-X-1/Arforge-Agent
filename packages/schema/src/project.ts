@@ -8,6 +8,8 @@ import { ProjectID } from "./project-id"
 export const ID = ProjectID
 export type ID = typeof ID.Type
 
+export const DefaultIconColorPath = "/api/project/:projectID/default-icon-color"
+
 export const Vcs = Schema.Literal("git").annotate({ identifier: "Project.Vcs" })
 export const Icon = Schema.Struct({
   url: optional(Schema.String),

@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
+import fuzzysort from "fuzzysort"
 import {
   absoluteTreePath,
   activeTreeNavigation,
   advanceTreePreload,
+  isPickerBranchExpanded,
   nextSuggestionIndex,
   nextTreeScrollTop,
   pickerTreeEntries,
@@ -17,6 +19,7 @@ import {
   createDirectorySearch,
   createPriorityTaskQueue,
   displayPickerPath,
+  directoryPickerSearchText,
   pickerParent,
   pickerRoot,
   pickerAbsoluteInput,
@@ -125,6 +128,13 @@ test("exposes autocomplete results only for their source query", () => {
   expect(currentPickerSuggestions(result, "/repo/test")).toEqual([])
 })
 
+test("does not show suggestions for the same text after its directory source changes", () => {
+  const query = { value: "src", base: "/first" }
+  const result = { query, items: ["/first/src"] }
+  expect(currentPickerSuggestions(result, query)).toEqual(result.items)
+  expect(currentPickerSuggestions(result, { ...query, base: "/second" })).toEqual([])
+})
+
 test("scopes file autocomplete to the current browser root", () => {
   expect(pickerFileSearchQuery("/home/luke/repos", "/home/luke/repos/src/in", "/home/luke")).toBe("src/in")
   expect(pickerFileSearchQuery("/home/luke", "~/repos/op", "/home/luke")).toBe("repos/op")
@@ -171,8 +181,65 @@ test("searches from an absolute root without a default base", async () => {
   } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
   const search = createDirectorySearch({ sdk, home: () => "", base: () => undefined })
 
-  expect(await search("/")).toEqual(["/Users", "/tmp"])
+  expect(await search("/")).toEqual({ paths: ["/Users", "/tmp"], failed: false })
   expect(directories).toEqual(["/"])
+})
+
+test("distinguishes a transient folder search failure, a real match and an empty success", async () => {
+  let reads = 0
+  const sdk = {
+    api: {
+      file: {
+        find: async () => {
+          reads++
+          if (reads === 1) throw new Error("Unavailable")
+          return { data: reads === 2 ? [{ path: "src" }] : [] }
+        },
+      },
+    },
+  } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
+  const search = createDirectorySearch({ sdk, home: () => "/repo", base: () => "/repo" })
+  expect(await search("src")).toEqual({ paths: [], failed: true })
+  expect(await search("src")).toEqual({ paths: ["/repo/src"], failed: false })
+  expect(await search("absent")).toEqual({ paths: [], failed: false })
+})
+
+test("evicts a failed directory listing so the same query can recover", async () => {
+  let reads = 0
+  const sdk = {
+    api: {
+      file: {
+        list: async () => {
+          if (++reads === 1) throw new Error("Unavailable")
+          return { data: [{ path: "src/", type: "directory" }] }
+        },
+      },
+    },
+  } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
+  const search = createDirectorySearch({ sdk, home: () => "/repo", base: () => "/repo" })
+  expect(await search("~/")).toEqual({ paths: ["/repo"], failed: true })
+  expect(await search("~/")).toEqual({ paths: ["/repo", "/repo/src"], failed: false })
+  expect(await search("~/")).toEqual({ paths: ["/repo", "/repo/src"], failed: false })
+  expect(reads).toBe(2)
+})
+
+test("retires late failures when the same query is requested in a new root", async () => {
+  const first = Promise.withResolvers<{ data: Array<{ path: string }> }>()
+  let base = "/first"
+  const sdk = {
+    api: {
+      file: {
+        find: ({ location }: { location: { directory: string } }) =>
+          location.directory === "/first" ? first.promise : Promise.resolve({ data: [{ path: "src" }] }),
+      },
+    },
+  } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
+  const search = createDirectorySearch({ sdk, home: () => "", base: () => base })
+  const retired = search("src")
+  base = "/second"
+  expect(await search("src")).toEqual({ paths: ["/second/src"], failed: false })
+  first.reject(new Error("Late failure"))
+  expect(await retired).toEqual({ paths: [], failed: false })
 })
 
 test("identifies the next directory level to preload", () => {
@@ -190,6 +257,12 @@ test("advances preloading once for every expanded directory", () => {
   expect(advanceTreePreload(advanced, "")).toBeTrue()
   expect(advanceTreePreload(advanced, "")).toBeFalse()
   expect(advanceTreePreload(advanced, "repos/")).toBeTrue()
+})
+
+test("shows a branch failure only while it and its ancestors are expanded", () => {
+  expect(isPickerBranchExpanded("parent/child", new Set(["parent", "parent/child"]))).toBeTrue()
+  expect(isPickerBranchExpanded("parent/child", new Set(["parent/child"]))).toBeFalse()
+  expect(isPickerBranchExpanded("parent/child", new Set(["parent", "parent/child-other"]))).toBeFalse()
 })
 
 test("limits background tasks and prioritizes newly requested work", async () => {
@@ -245,4 +318,77 @@ test("returns absolute directories and relative files", () => {
   expect(selectedTreePath("/home/luke/repo", "src/index.ts", "file")).toBe("src/index.ts")
   expect(selectedTreePath("/home/luke/repo/src", "index.ts", "file", "/home/luke/repo")).toBe("src/index.ts")
   expect(selectedTreePath("/home/luke/repo", "src/", "file")).toBeUndefined()
+})
+
+test("keeps Windows directory rows visible for raw List queries in either separator style", () => {
+  const cases = [
+    ["E:/Owned/run-49/workspace-a", "E:/Owned/run-49/"],
+    ["E:/Owned/run-49/workspace-a", "E:\\Owned\\run-49\\"],
+    ["E:/Owned/run-49/workspace-a", "E:/Owned/run-49/workspace-a/"],
+    ["E:/Owned/run-49/workspace-a", "E:\\Owned\\run-49\\workspace-a\\"],
+    ["E:/Owned/run-49/workspace-a", "E:\\Owned\\run-49\\workspace-a/"],
+    ["E:/", "E:/"],
+    ["E:/", "E:\\"],
+    ["//Server/Share/workspace-a", "//Server/Share/workspace-a/"],
+    ["//Server/Share/workspace-a", "\\\\Server\\Share\\workspace-a\\"],
+    ["//Server/Share", "\\\\Server\\Share\\"],
+  ]
+  for (const [absolute, query] of cases) {
+    const row = {
+      absolute: displayPickerPath(absolute, "", ""),
+      search: directoryPickerSearchText(absolute, ""),
+    }
+    // Match useFilteredList's raw, lowercased object query and exact filter keys.
+    const visible = fuzzysort.go(query.toLowerCase(), [row], { keys: ["search"] }).map((result) => result.obj)
+    expect(visible).toEqual([row])
+    expect(visible[0].absolute).toBe(row.absolute)
+  }
+})
+
+test("preserves POSIX directory search aliases and filtering", () => {
+  const search = directoryPickerSearchText("/home/owner/workspace-a", "/home/owner")
+  expect(search).toBe("/home/owner/workspace-a\n/home/owner/workspace-a/\n~/workspace-a\n~/workspace-a/\nworkspace-a")
+  const row = { search }
+  for (const query of ["/home/owner/", "~/workspace-a/", "wrks-a"]) {
+    expect(fuzzysort.go(query.toLowerCase(), [row], { keys: ["search"] }).map((result) => result.obj)).toEqual([row])
+  }
+  expect(fuzzysort.go("definitely-missing-folder-ZZZ", [row], { keys: ["search"] })).toHaveLength(0)
+})
+
+test("directory traversal retains the same owned requests before either raw List filter", async () => {
+  for (const query of ["E:/Owned/run-49/", "E:\\Owned\\run-49\\"]) {
+    const requests: string[] = []
+    const entries: Record<string, string[]> = {
+      "E:/": ["Owned"],
+      "E:/Owned": ["run-49"],
+      "E:/Owned/run-49": ["workspace-a", "workspace-b"],
+    }
+    const sdk = {
+      api: {
+        file: {
+          list: async (input: { location: { directory: string } }) => {
+            const directory = input.location.directory
+            requests.push(directory)
+            expect(Object.hasOwn(entries, directory)).toBeTrue()
+            return { data: entries[directory].map((name) => ({ path: name + "/", type: "directory" as const })) }
+          },
+        },
+      },
+    } as unknown as Parameters<typeof createDirectorySearch>[0]["sdk"]
+    const search = createDirectorySearch({ sdk, home: () => "E:/Owned", base: () => "E:/Owned" })
+    const { paths: returned, failed } = await search(query)
+    expect(failed).toBeFalse()
+    expect(requests).toEqual(["E:/", "E:/Owned", "E:/Owned/run-49"])
+    expect(returned).toEqual(["E:/Owned/run-49/workspace-a", "E:/Owned/run-49/workspace-b"])
+    const rows = returned.map((absolute) => ({
+      absolute: displayPickerPath(absolute, "", ""),
+      search: directoryPickerSearchText(absolute, "E:/Owned"),
+    }))
+    expect(
+      fuzzysort
+        .go(query.toLowerCase(), rows, { keys: ["search"] })
+        .map((result) => result.obj.absolute)
+        .sort(),
+    ).toEqual(["E:\\Owned\\run-49\\workspace-a", "E:\\Owned\\run-49\\workspace-b"])
+  }
 })

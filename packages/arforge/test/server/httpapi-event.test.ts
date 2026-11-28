@@ -1,10 +1,13 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Layer, Queue, Schema, Stream } from "effect"
+import { Effect, Option, Queue, Schema, Stream } from "effect"
+import { Sse } from "effect/unstable/encoding"
 import { EventPaths } from "../../src/server/routes/instance/httpapi/groups/event"
+import { InstancePaths } from "../../src/server/routes/instance/httpapi/groups/instance"
+import { disposeMiddleware } from "../../src/server/routes/instance/httpapi/lifecycle"
 import { resetDatabase } from "../fixture/db"
-import { disposeAllInstances, TestInstance } from "../fixture/fixture"
-import { testEffect } from "../lib/effect"
-import { httpApiLayer, requestInDirectory } from "./httpapi-layer"
+import { TestInstance } from "../fixture/fixture"
+import { awaitWithTimeout, testEffect } from "../lib/effect"
+import { makeHttpApiLayer, requestInDirectory } from "./httpapi-layer"
 
 const EventData = Schema.Struct({
   id: Schema.optional(Schema.String),
@@ -12,34 +15,43 @@ const EventData = Schema.Struct({
   properties: Schema.Record(Schema.String, Schema.Any),
 })
 
-const readEvent = (reader: Queue.Dequeue<Uint8Array>) =>
-  Effect.gen(function* () {
-    const value = yield* Queue.take(reader).pipe(
-      Effect.timeoutOrElse({
-        duration: "5 seconds",
-        orElse: () => Effect.fail(new Error("timed out waiting for event")),
-      }),
-    )
-    return Schema.decodeUnknownSync(EventData)(JSON.parse(new TextDecoder().decode(value).replace(/^data: /, "")))
-  })
+const readEvent = <E>(reader: Queue.Dequeue<typeof EventData.Type, E>) =>
+  awaitWithTimeout(Queue.take(reader), "timed out waiting for event")
 
 const openEventStream = (directory: string) =>
   Effect.gen(function* () {
     const response = yield* requestInDirectory(EventPaths.event, directory)
-    const reader = yield* Queue.unbounded<Uint8Array>()
-    yield* response.stream.pipe(
-      Stream.runForEach((value) => Queue.offer(reader, value)),
-      Effect.forkScoped,
+    const reader = yield* response.stream.pipe(
+      Stream.decodeText(),
+      Stream.pipeThroughChannel(Sse.decodeDataSchema(EventData)),
+      Stream.map(({ data }) => data),
+      Stream.toQueue({ capacity: "unbounded" }),
+    )
+    // End the stream through the production instance lifecycle while its reader
+    // and HTTP server are still live. Bun's node:http shim can omit
+    // ServerResponse.close on socket abort, which leaves the request fiber open.
+    yield* Effect.addFinalizer(() =>
+      awaitWithTimeout(
+        Effect.gen(function* () {
+          const disposed = yield* requestInDirectory(InstancePaths.dispose, directory, { method: "POST" })
+          expect(disposed.status).toBe(200)
+          expect(yield* disposed.json).toBe(true)
+          const last = yield* Stream.fromQueue(reader).pipe(Stream.runLast)
+          expect(Option.getOrUndefined(last)).toMatchObject({ type: "server.instance.disposed" })
+        }).pipe(Effect.interruptible),
+        "timed out waiting for the instance disposal event and stream EOF",
+      ).pipe(Effect.orDie),
     )
     return { response, reader }
   })
 
-afterEach(async () => {
-  await disposeAllInstances()
-  await resetDatabase()
-})
+afterEach(resetDatabase)
 
-const it = testEffect(httpApiLayer)
+// These requests exercise a directory-scoped stream, so the fixture needs no
+// Git repository and its asynchronous branch discovery.
+const it = testEffect(makeHttpApiLayer(disposeMiddleware), {
+  config: { formatter: false, lsp: false },
+})
 
 describe("event HttpApi", () => {
   it.instance(
@@ -56,7 +68,6 @@ describe("event HttpApi", () => {
         expect(response.headers["x-content-type-options"]).toBe("nosniff")
         expect(yield* readEvent(reader)).toMatchObject({ type: "server.connected", properties: {} })
       }),
-    { git: true, config: { formatter: false, lsp: false } },
   )
 
   it.instance(
@@ -67,14 +78,13 @@ describe("event HttpApi", () => {
         const { reader } = yield* openEventStream(directory)
         expect(yield* readEvent(reader)).toMatchObject({ type: "server.connected", properties: {} })
 
-        // If no second event arrives within 250ms, the stream is still open.
+        // A clean EOF or stream failure rejects Queue.take promptly.
         const status = yield* Queue.take(reader).pipe(
           Effect.as("event" as const),
           Effect.timeoutOrElse({ duration: "250 millis", orElse: () => Effect.succeed("open" as const) }),
         )
         expect(status).toBe("open")
       }),
-    { git: true, config: { formatter: false, lsp: false } },
   )
 
   it.instance(
@@ -89,6 +99,5 @@ describe("event HttpApi", () => {
         expect(created.status).toBe(200)
         expect(yield* readEvent(reader)).toMatchObject({ type: "session.created" })
       }),
-    { git: true, config: { formatter: false, lsp: false } },
   )
 })

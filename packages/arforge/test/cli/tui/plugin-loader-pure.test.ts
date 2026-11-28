@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { pathToFileURL } from "url"
+import { Flag } from "@arforge-ai/core/flag/flag"
 import { tmpdir } from "../../fixture/fixture"
 import { createTuiPluginApi } from "../../fixture/tui-plugin"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
@@ -33,10 +34,8 @@ test("skips external tui plugins in pure mode", async () => {
     },
   })
 
-  const pure = process.env.ARFORGE_PURE
+  const pure = Object.getOwnPropertyDescriptor(Flag, "ARFORGE_PURE")!
   const meta = process.env.ARFORGE_PLUGIN_META_FILE
-  process.env.ARFORGE_PURE = "1"
-  process.env.ARFORGE_PLUGIN_META_FILE = tmp.extra.meta
 
   const config = createTuiResolvedConfig({
     plugin: [[tmp.extra.spec, { marker: tmp.extra.marker }]],
@@ -52,21 +51,21 @@ test("skips external tui plugins in pure mode", async () => {
   const cwd = spyOn(process, "cwd").mockImplementation(() => tmp.path)
 
   try {
+    // TUI discovery reads this flag directly. Keep the override out of the
+    // environment captured by Effect's process-wide default ConfigProvider.
+    Object.defineProperty(Flag, "ARFORGE_PURE", { ...pure, get: () => true })
+    process.env.ARFORGE_PLUGIN_META_FILE = tmp.extra.meta
     await TuiPluginRuntime.init({ api: createTuiPluginApi(), config })
     await expect(fs.readFile(tmp.extra.marker, "utf8")).rejects.toThrow()
   } finally {
-    await TuiPluginRuntime.dispose()
-    cwd.mockRestore()
-    wait.mockRestore()
-    if (pure === undefined) {
-      delete process.env.ARFORGE_PURE
-    } else {
-      process.env.ARFORGE_PURE = pure
-    }
-    if (meta === undefined) {
-      delete process.env.ARFORGE_PLUGIN_META_FILE
-    } else {
-      process.env.ARFORGE_PLUGIN_META_FILE = meta
+    try {
+      await TuiPluginRuntime.dispose()
+    } finally {
+      cwd.mockRestore()
+      wait.mockRestore()
+      Object.defineProperty(Flag, "ARFORGE_PURE", pure)
+      if (meta === undefined) delete process.env.ARFORGE_PLUGIN_META_FILE
+      else process.env.ARFORGE_PLUGIN_META_FILE = meta
     }
   }
 })

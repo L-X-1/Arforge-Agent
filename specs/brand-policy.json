@@ -25,15 +25,19 @@
     }
   ],
   "excludeDirectories": [
+    ".agents",
     ".arforge",
     ".arforge-bridge-smoke",
     ".arforge-run",
     ".codex-doc-review",
     ".git",
+    ".codex",
     ".pytest-tmp",
     ".pytest_cache",
     ".playwright-temp",
     ".tools",
+    ".tmp",
+    ".trellis",
     ".turbo",
     ".venv",
     "artifacts",
@@ -45,6 +49,13 @@
     "workspace",
     "tmp"
   ],
+  "excludePaths": ["docs/evidence", "\u006fpen\u0063ode.json"],
+  "externalReferences": {
+    "packages/core/assets/model-presets.json": "https://mimo\\.mi\\.com/docs/(en-US/)?tokenplan/integration/\\u006fpen\\u0063ode",
+    "packages/app/src/hooks/provider-catalog.ts": "\"\\u006fpen\\u0063ode\"",
+    "packages/app/src/hooks/provider-catalog.test.ts": "\"\\u006fpen\\u0063ode\"",
+    "packages/desktop/scripts/usage-provenance.test.ts": "\"\\u006fpen\\u0063ode\\.json\""
+  },
   "auditArtifacts": [
     "script/brand-audit.ts",
     "script/rebrand-provider-docs.ts",

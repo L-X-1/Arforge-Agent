@@ -19,6 +19,9 @@ describe("file path helpers", () => {
     expect(path.normalize("C:/repo/src/app.ts")).toBe("src/app.ts")
     expect(path.normalize("file://C:/repo/src/app.ts")).toBe("src/app.ts")
     expect(path.normalize("c:\\repo\\src\\app.ts")).toBe("src\\app.ts")
+    expect(path.normalizeDir("C:\\repo\\src\\nested\\")).toBe("src/nested")
+    expect(path.normalizeDir("src\\nested\\")).toBe("src/nested")
+    expect(path.normalizeDir("src/nested/")).toBe("src/nested")
   })
 
   test("keeps query/hash stripping behavior stable", () => {
@@ -26,6 +29,19 @@ describe("file path helpers", () => {
     expect(stripQueryAndHash("a/b.ts?x=1#L12")).toBe("a/b.ts")
     expect(stripQueryAndHash("a/b.ts")).toBe("a/b.ts")
   })
+
+  test.each(["C:\\owned", "/owned"])(
+    "keeps raw filesystem punctuation separate from file URL escapes in %s",
+    (root) => {
+      const path = createPathHelpers(() => root)
+      expect(path.normalizeDir("notes#archive/")).toBe("notes#archive")
+      expect(path.normalizeDir("notes%23archive/")).toBe("notes%23archive")
+      expect(path.normalize("notes#archive/a%20b.txt")).toBe("notes#archive/a%20b.txt")
+      const tab = path.tab("notes#archive/a%20b.txt")
+      expect(tab).toBe("file://notes%23archive/a%2520b.txt")
+      expect(path.pathFromTab(tab + "#L9")).toBe("notes#archive/a%20b.txt")
+    },
+  )
 
   test("unquotes git escaped octal path strings", () => {
     expect(unquoteGitPath('"a/\\303\\251.txt"')).toBe("a/\u00e9.txt")

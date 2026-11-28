@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { mockArforgeServer } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
+import { scrollReviewToEnd } from "../utils/workbench"
 
 const directory = "C:/Arforge/ReviewTerminalStacked"
 const projectID = "proj_review_terminal_stacked"
@@ -161,8 +162,7 @@ test("keeps the review tree and terminal sized when both panels are open", async
   await expectStackGeometry(page)
 
   const treeViewport = page.locator('#review-panel [data-slot="session-review-v2-sidebar-tree"] .scroll-view__viewport')
-  await treeViewport.hover()
-  await page.mouse.wheel(0, 100_000)
+  await scrollReviewToEnd(page, treeViewport)
   await expect
     .poll(() => treeViewport.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
     .toBeLessThanOrEqual(1)
@@ -240,9 +240,25 @@ test("keeps the review tree and terminal sized when both panels are open", async
 
 async function selectMode(page: Page, current: string, next: string) {
   await page.getByRole("button", { name: current }).click()
-  const option = page.getByRole("option", { name: next })
-  await expect(option).toBeVisible()
-  await option.click()
+  let lastError: unknown
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const option = page.getByRole("option", { name: next })
+    try {
+      await option.click({ timeout: 5_000 })
+      return
+    } catch (error) {
+      lastError = error
+      // The large virtualized review tree can repaint the menu between the
+      // visibility check and click. Re-open the same user-facing menu so the
+      // next attempt targets a fresh option node instead of a detached one.
+      await page.keyboard.press("Escape").catch(() => undefined)
+      await page
+        .getByRole("button", { name: current })
+        .click()
+        .catch(() => undefined)
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Unable to select review mode: ${next}`)
 }
 
 async function expectTree(page: Page, total: number, file: string) {

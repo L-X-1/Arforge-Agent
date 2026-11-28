@@ -2,7 +2,7 @@ import { DataProvider } from "@arforge-ai/session-ui/context"
 import { showToast } from "@/utils/toast"
 import { base64Encode } from "@arforge-ai/core/util/encode"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
-import { type Accessor, createEffect, createMemo, createResource, onCleanup, type ParentProps, Show } from "solid-js"
+import { type Accessor, createEffect, createMemo, createResource, type ParentProps, Show } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { LocalProvider } from "@/context/local"
 import { SDKProvider } from "@/context/sdk"
@@ -11,7 +11,11 @@ import { decode64 } from "@/utils/base64"
 import { Schema } from "effect"
 import type { ServerConnection } from "@/context/server"
 import { sessionHref } from "@/utils/session-route"
+import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
+import { createSessionOwnership } from "@/pages/session/session-ownership"
+import { createSessionPin } from "@/pages/session/session-pin"
+import { formatServerError, isLocalSessionNotFoundError, isSessionNotFoundError } from "@/utils/server-errors"
 
 export function DirectoryDataProvider(
   props: ParentProps<{
@@ -23,10 +27,16 @@ export function DirectoryDataProvider(
   const location = useLocation()
   const navigate = useNavigate()
   const params = useParams()
+  const language = useLanguage()
   const sync = useSync()
+  const serverSDK = useServerSDK()
   const serverSync = useServerSync()
   const directory = () => (typeof props.directory === "function" ? props.directory() : props.directory)
   const slug = createMemo(() => base64Encode(directory()))
+  const navigationOwner = createSessionOwnership(() =>
+    JSON.stringify([serverSDK().scope, directory(), location.pathname, location.search, location.hash]),
+  )
+  let latestNavigation = 0
   const href = (sessionID: string) => {
     const server = props.server?.()
     if (server) return sessionHref(server, sessionID)
@@ -34,6 +44,11 @@ export function DirectoryDataProvider(
   }
   const navigateToSession = (sessionID: string) => {
     const target = href(sessionID)
+    const owner = navigationOwner.capture()
+    const request = ++latestNavigation
+    const current = () => request === latestNavigation && owner.current()
+    const source = sync()
+    const sourceDirectory = directory()
     const lineage = serverSync().session.lineage
     // Child-session links can point at a lineage that has not entered the
     // server cache yet, or at a known child whose first message page is still
@@ -41,16 +56,35 @@ export function DirectoryDataProvider(
     // then commit the route once the destination can paint synchronously.
     const warm = async () => {
       if (!lineage.peek(sessionID)) await lineage.resolve(sessionID).catch(() => undefined)
+      if (!current()) return
       const resolved = lineage.peek(sessionID)
-      if (resolved?.session.directory === directory()) {
-        await sync()
-          .session.sync(sessionID)
-          .catch(() => undefined)
+      if (resolved?.session.directory === sourceDirectory) {
+        await source.session.sync(sessionID)
       }
     }
-    // Resolution failures still navigate so the scoped error boundary can
-    // render the real server error.
-    void warm().then(() => navigate(target))
+    void warm().then(
+      () => {
+        if (current()) navigate(target)
+      },
+      (error: unknown) => {
+        if (!current()) return
+        if (isSessionNotFoundError(error, sessionID) || isLocalSessionNotFoundError(error, sessionID)) {
+          navigate(target)
+          return
+        }
+        showToast({
+          variant: "error",
+          title: language.t("common.loadMoreFailedRetry"),
+          description: formatServerError(error, language.t),
+          actions: [{
+            label: language.t("common.retry"),
+            onClick: () => {
+              if (current()) navigateToSession(sessionID)
+            },
+          }],
+        })
+      },
+    )
   }
 
   createEffect(() => {
@@ -70,12 +104,7 @@ export function DirectoryDataProvider(
         .catch(() => {}),
   )
 
-  createEffect(() => {
-    const sessionID = params.id
-    if (!sessionID) return
-    serverSync().session.pin(sessionID)
-    onCleanup(() => serverSync().session.unpin(sessionID))
-  })
+  createSessionPin(() => serverSync().session, () => params.id)
 
   return (
     <Show when={directory()} keyed>

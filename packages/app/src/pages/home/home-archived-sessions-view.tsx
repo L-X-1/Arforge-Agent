@@ -11,12 +11,14 @@ import type { HomeArchivedSessionRecord } from "./home-archived-sessions-model"
 
 export function HomeArchivedSessionsView(props: { archived: HomeArchivedSessionsController }) {
   const language = props.archived.copy.language
+  const data = props.archived.data
+  let searchField: HTMLInputElement | undefined
   return (
     <section
       data-component="home-archived-sessions"
       class="min-h-0 min-w-0 flex-1"
       aria-labelledby="home-archived-sessions-title"
-      aria-busy={props.archived.data.loading()}
+      aria-busy={data.fetching()}
     >
       <div class="sticky top-0 z-30 bg-transparent pb-3 pt-4 lg:pt-6">
         <div class="mb-3 flex h-7 items-center justify-between px-1">
@@ -26,9 +28,9 @@ export function HomeArchivedSessionsView(props: { archived: HomeArchivedSessions
           >
             {language.t("home.archived")}
           </h1>
-          <Show when={!props.archived.data.loading()}>
+          <Show when={data.hasSnapshot() && !data.error()}>
             <span class="text-[12px] text-v2-text-text-faint [font-weight:440]">
-              {language.t("home.archived.count", { count: props.archived.data.count() })}
+              {language.t("home.archived.count", { count: data.count() })}
             </span>
           </Show>
         </div>
@@ -45,6 +47,7 @@ export function HomeArchivedSessionsView(props: { archived: HomeArchivedSessions
           <IconV2 name="magnifying-glass" />
           <input
             type="search"
+            ref={searchField}
             value={props.archived.query.value()}
             placeholder={language.t("home.archived.search")}
             aria-label={language.t("home.archived.search")}
@@ -61,32 +64,67 @@ export function HomeArchivedSessionsView(props: { archived: HomeArchivedSessions
               size="small"
               icon={<IconV2 name="close" size="large" />}
               aria-label={language.t("home.archived.search.clear")}
-              onClick={() => props.archived.query.set("")}
+              onClick={() => {
+                props.archived.query.set("")
+                searchField?.focus({ preventScroll: true })
+              }}
             />
           </Show>
         </label>
       </div>
 
-      <Show
-        when={!props.archived.data.loading()}
-        fallback={
-          <div class="flex items-center justify-center gap-2 py-16 text-v2-text-text-muted" role="status">
-            <Spinner class="size-4" />
-            <span>{language.t("common.loading")}</span>
+      <For each={props.archived.session.checks()}>
+        {(check) => (
+          <div class="workspace-sidebar__notice">
+            <span role="status">
+              {language.t(
+                check.action === "delete" ? "home.archived.deleteUnconfirmed" : "home.archived.restoreUnconfirmed",
+                { name: sessionTitle(check.session.title) || check.session.id },
+              )}
+            </span>
+            <button
+              type="button"
+              disabled={props.archived.session.checkBusy()}
+              onClick={() => {
+                searchField?.focus({ preventScroll: true })
+                void props.archived.session.retryCheck(check.session.id)
+              }}
+            >
+              {language.t(check.action === "delete" ? "home.archived.deleteCheck" : "home.archived.restoreCheck")}
+            </button>
           </div>
-        }
-      >
+        )}
+      </For>
+
+      <Show when={data.error()}>
+        <div class="workspace-sidebar__notice">
+          <span role="alert">
+            {language.t(data.hasSnapshot() ? "home.archived.refreshFailed" : "home.archived.loadFailed")}
+          </span>
+          <button
+            type="button"
+            disabled={data.fetching()}
+            onClick={() => {
+              searchField?.focus({ preventScroll: true })
+              void data.retry()
+            }}
+          >
+            {language.t("common.retry")}
+          </button>
+        </div>
+      </Show>
+
+      <Show when={data.loading()}>
+        <div class="flex items-center justify-center gap-2 py-16 text-v2-text-text-muted" role="status">
+          <Spinner class="size-4" />
+          <span>{language.t("common.loading")}</span>
+        </div>
+      </Show>
+      <Show when={data.hasSnapshot()}>
         <Show
-          when={!props.archived.data.error()}
+          when={data.filtered().length > 0}
           fallback={
-            <p class="px-4 py-16 text-center text-v2-text-text-muted" role="status">
-              {language.t("home.archived.loadFailed")}
-            </p>
-          }
-        >
-          <Show
-            when={props.archived.data.filtered().length > 0}
-            fallback={
+            <Show when={!data.error()}>
               <div class="px-6 py-16 text-center">
                 <p class="text-v2-text-text-base [font-weight:530]">
                   {props.archived.query.value()
@@ -99,14 +137,14 @@ export function HomeArchivedSessionsView(props: { archived: HomeArchivedSessions
                     : language.t("home.archived.empty.description")}
                 </p>
               </div>
-            }
-          >
-            <ul class="flex min-w-0 flex-col gap-1 pb-16 pt-2">
-              <For each={props.archived.data.filtered()}>
-                {(record) => <HomeArchivedSessionRow archived={props.archived} record={record} />}
-              </For>
-            </ul>
-          </Show>
+            </Show>
+          }
+        >
+          <ul class="flex min-w-0 flex-col gap-1 pb-16 pt-2">
+            <For each={data.filtered()}>
+              {(record) => <HomeArchivedSessionRow archived={props.archived} record={record} />}
+            </For>
+          </ul>
         </Show>
       </Show>
     </section>
@@ -161,7 +199,7 @@ function HomeArchivedSessionRow(props: {
           variant="ghost-muted"
           size="large"
           class="min-w-[72px]"
-          disabled={restoring()}
+          disabled={props.archived.session.actionDisabled(props.record.session)}
           aria-label={language.t("home.archived.restore")}
           onClick={() => void props.archived.session.restore(props.record)}
         >
@@ -172,7 +210,7 @@ function HomeArchivedSessionRow(props: {
           </span>
           <span>{language.t("home.archived.restore")}</span>
         </ButtonV2>
-        <MenuV2 gutter={6} modal={false} placement="bottom-end">
+        <MenuV2 gutter={4} modal={false} placement="bottom-end">
           <MenuV2.Trigger
             as={IconButtonV2}
             type="button"
@@ -180,6 +218,7 @@ function HomeArchivedSessionRow(props: {
             size="large"
             icon={<IconV2 name="outline-dots" />}
             aria-label={language.t("common.moreOptions")}
+            disabled={props.archived.session.actionDisabled(props.record.session)}
           />
           <MenuV2.Portal>
             <MenuV2.Content>

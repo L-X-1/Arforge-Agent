@@ -13,8 +13,8 @@ import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { useServerSDK } from "@/context/server-sdk"
 import { terminalFontFamily, useSettings } from "@/context/settings"
-import type { LocalPTY } from "@/context/terminal"
-import { disposeIfDisposable, getHoveredLinkText, setOptionIfSupported } from "@/utils/runtime-adapters"
+import { useTerminal, type LocalPTY } from "@/context/terminal"
+import { bindTerminalContainerFocus, disposeIfDisposable, getHoveredLinkText, setOptionIfSupported } from "@/utils/runtime-adapters"
 import { terminalWriter } from "@/utils/terminal-writer"
 import { terminalWebSocketURL } from "@/utils/terminal-websocket-url"
 
@@ -126,6 +126,7 @@ const useTerminalUiBindings = (input: {
 
   input.container.addEventListener("pointerdown", input.handlePointerDown)
   input.cleanups.push(() => input.container.removeEventListener("pointerdown", input.handlePointerDown))
+  input.cleanups.push(bindTerminalContainerFocus(input.container, () => input.term.focus()))
 
   input.container.addEventListener("click", input.handleLinkClick, {
     capture: true,
@@ -172,6 +173,8 @@ const persistTerminal = (input: {
 export const Terminal = (props: TerminalProps) => {
   const platform = usePlatform()
   const sdk = useSDK()
+  const source = sdk()
+  const terminal = useTerminal().bind()
   const settings = useSettings()
   const theme = useTheme()
   const language = useLanguage()
@@ -241,8 +244,17 @@ export const Terminal = (props: TerminalProps) => {
   }
 
   const pushSize = async (cols: number, rows: number) => {
-    if ((await sdk().protocol) === "v1") {
-      return sdk()
+    const isCurrent = terminal.captureUpdate(id)
+    const current = () => !disposed && sdk() === source && isCurrent()
+    const scheduled = lastSize
+    const abandon = () => {
+      if (lastSize === scheduled) lastSize = undefined
+    }
+    if (!current()) return abandon()
+    const protocol = await source.protocol
+    if (!current()) return abandon()
+    if (protocol === "v1") {
+      return source
         .client.pty.update({
           ptyID: id,
           size: { cols, rows },
@@ -251,7 +263,7 @@ export const Terminal = (props: TerminalProps) => {
           debugTerminal("failed to sync terminal size", err)
         })
     }
-    return sdk()
+    return source
       .api.pty.update({
         ptyID: id,
         location: { directory },
@@ -358,8 +370,6 @@ export const Terminal = (props: TerminalProps) => {
     const t = term
     if (!t) return
     t.focus()
-    t.textarea?.focus()
-    setTimeout(() => t.textarea?.focus(), 0)
   }
   const handlePointerDown = () => {
     const activeElement = document.activeElement
@@ -398,7 +408,7 @@ export const Terminal = (props: TerminalProps) => {
         cursorStyle: "bar",
         cols: restoreSize?.cols,
         rows: restoreSize?.rows,
-        fontSize: 14,
+        fontSize: 13,
         fontFamily: terminalFontFamily(settings.appearance.terminalFont()),
         allowTransparency: false,
         convertEol: false,
@@ -413,6 +423,12 @@ export const Terminal = (props: TerminalProps) => {
       }
       _ghostty = g
       term = t
+      // Ghostty's focus() schedules a second, unconditional container focus.
+      // A newer rename/composer focus can happen before that callback. Use its
+      // actual input synchronously, including the focus performed by open().
+      t.focus = () => {
+        if (!disposed) t.textarea?.focus()
+      }
       setOptionIfSupported(t, "colorScheme", theme.mode() === "dark" ? "dark" : "light")
       output = terminalWriter((data, done) =>
         t.write(data, () => {
@@ -420,11 +436,37 @@ export const Terminal = (props: TerminalProps) => {
         }),
       )
 
+      let copyPending = false
+      const copySelection = async () => {
+        const selection = t.getSelection()
+        if (!selection || disposed || copyPending) return
+        try {
+          if (document.execCommand?.("copy")) return
+        } catch {
+          // Some clipboard policies reject the terminal's existing copy event.
+        }
+        copyPending = true
+        try {
+          const clipboard = navigator.clipboard
+          if (clipboard?.writeText) {
+            await clipboard.writeText(selection)
+            return
+          }
+        } catch {
+          // Keep the selection and let the user retry from the terminal.
+        } finally {
+          copyPending = false
+        }
+        if (!disposed && container.contains(document.activeElement)) {
+          showToast({ variant: "error", title: language.t("session.header.open.copyPathFailed") })
+        }
+      }
+
       t.attachCustomKeyEventHandler((event) => {
         const key = event.key.toLowerCase()
 
         if (event.ctrlKey && event.shiftKey && !event.metaKey && key === "c") {
-          document.execCommand("copy")
+          void copySelection()
           return true
         }
 
@@ -456,8 +498,7 @@ export const Terminal = (props: TerminalProps) => {
       if (local.autoFocus === true) {
         focusTerminal()
         local.onAutoFocus?.()
-      }
-      if (local.autoFocus !== true) {
+      } else {
         const restoreFocus = () => {
           const current = document.activeElement
           if (current !== container && !container.contains(current)) return
@@ -466,8 +507,6 @@ export const Terminal = (props: TerminalProps) => {
           if (active instanceof HTMLElement && active.isConnected) active.focus()
         }
         restoreFocus()
-        const timer = setTimeout(restoreFocus, 0)
-        cleanups.push(() => clearTimeout(timer))
       }
 
       if (typeof document !== "undefined" && document.fonts) {
@@ -574,11 +613,13 @@ export const Terminal = (props: TerminalProps) => {
           throw new Error(`PTY connect ticket failed with ${result.response.status}`)
         }
         return sdk()
-          .api.pty.connectToken({
-            ptyID: id,
-            location: { directory },
-            "x-arforge-ticket": "1",
-          })
+          .api.pty.connectToken(
+            {
+              ptyID: id,
+              location: { directory },
+            },
+            { headers: { "x-arforge-ticket": "1" } },
+          )
           .then((result) => result.data.ticket)
           .catch((err: unknown) => {
             if (err && typeof err === "object" && "_tag" in err && err._tag === "ForbiddenError") {

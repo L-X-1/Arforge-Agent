@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { Flag } from "@arforge-ai/core/flag/flag"
 import { Deferred, Effect, Latch, Option, Schema, Stream } from "effect"
 import type { ArforgeEvent } from "../src"
+import { localModel } from "./fixture/model"
 
 const originalDisableFileWatcher = process.env.ARFORGE_EXPERIMENTAL_DISABLE_FILEWATCHER
 if (process.platform === "win32") process.env.ARFORGE_EXPERIMENTAL_DISABLE_FILEWATCHER = "true"
@@ -39,9 +40,10 @@ test("embedded client uses the real router and handlers", async () => {
   Flag.ARFORGE_DB = join(directory, "arforge.sqlite")
   const { AbsolutePath, Agent, Location, Model, Arforge, Prompt, Provider, Session, Tool } = await import("../src")
   const sessionID = Session.ID.make(`ses_embedded_${crypto.randomUUID()}`)
-  const model = Model.Ref.make({ id: Model.ID.make("embedded"), providerID: Provider.ID.make("test") })
 
   try {
+    using fixture = await localModel(directory)
+    const model = Model.Ref.make({ id: Model.ID.make(fixture.model.id), providerID: Provider.ID.make(fixture.model.providerID) })
     const program = Effect.gen(function* () {
       const arforge = yield* Arforge.create()
       yield* arforge.tools.register({
@@ -135,10 +137,11 @@ test("Location-owned runner events reach the ready global client", async () => {
   const directory = await mkdtemp(join(tmpdir(), "arforge-embedded-events-"))
   const database = Flag.ARFORGE_DB
   Flag.ARFORGE_DB = join(directory, "arforge.sqlite")
-  const { AbsolutePath, Location, Arforge, Prompt, Session } = await import("../src")
+  const { AbsolutePath, Location, Arforge, Model, Prompt, Provider, Session } = await import("../src")
   const sessionID = Session.ID.make(`ses_embedded_${crypto.randomUUID()}`)
 
   try {
+    using fixture = await localModel(directory)
     const program = Effect.gen(function* () {
       const arforge = yield* Arforge.create()
       const connected = yield* Latch.make(false)
@@ -157,6 +160,10 @@ test("Location-owned runner events reach the ready global client", async () => {
       yield* arforge.sessions.create({
         id: sessionID,
         location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+      })
+      yield* arforge.sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ id: Model.ID.make(fixture.model.id), providerID: Provider.ID.make(fixture.model.providerID) }),
       })
       yield* arforge.sessions.prompt({ sessionID, prompt: Prompt.make({ text: "Observe this input" }) })
 

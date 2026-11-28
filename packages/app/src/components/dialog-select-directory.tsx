@@ -1,14 +1,21 @@
 import { useDialog } from "@arforge-ai/ui/context/dialog"
+import { Button } from "@arforge-ai/ui/button"
 import { Dialog } from "@arforge-ai/ui/dialog"
 import { FileIcon } from "@arforge-ai/ui/file-icon"
 import { List } from "@arforge-ai/ui/list"
 import type { ListRef } from "@arforge-ai/ui/list"
 import { getDirectory, getFilename } from "@arforge-ai/core/util/path"
-import { createMemo, createResource, createSignal } from "solid-js"
+import { createMemo, createResource, createSignal, Show } from "solid-js"
 import { useLanguage } from "@/context/language"
 import { ServerConnection } from "@/context/server"
 import { useGlobal } from "@/context/global"
-import { cleanPickerInput, createDirectorySearch, displayPickerPath } from "./directory-picker-domain"
+import {
+  cleanPickerInput,
+  createDirectorySearch,
+  directoryPickerSearchText,
+  displayPickerPath,
+  pickerRoot,
+} from "./directory-picker-domain"
 
 interface DialogSelectDirectoryProps {
   title?: string
@@ -25,16 +32,7 @@ type Row = {
 
 function toRow(absolute: string, home: string, group: Row["group"]): Row {
   const full = displayPickerPath(absolute, "", "")
-  const tilde = displayPickerPath(full, "~", home)
-  const withSlash = (value: string) => {
-    if (!value) return ""
-    if (value.endsWith("/")) return value
-    return value + "/"
-  }
-
-  const search = Array.from(
-    new Set([full, withSlash(full), tilde, withSlash(tilde), getFilename(full)].filter(Boolean)),
-  ).join("\n")
+  const search = directoryPickerSearchText(full, home)
   return { absolute: full, search, group }
 }
 
@@ -57,7 +55,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   let list: ListRef | undefined
 
   const missingBase = createMemo(() => !(sync.data.path.home || sync.data.path.directory))
-  const [fallbackPath] = createResource(
+  const [fallbackPath, { refetch: retryPath }] = createResource(
     () => (missingBase() ? true : undefined),
     async () => {
       return sdk.api.path.get().catch(() => undefined)
@@ -69,12 +67,30 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
   const start = createMemo(
     () => sync.data.path.home || sync.data.path.directory || fallbackPath()?.home || fallbackPath()?.directory,
   )
-
+  const needsBase = () => !start() && !pickerRoot(filter())
+  const canRetryPath = () => needsBase() && !fallbackPath.loading
   const directories = createDirectorySearch({
     sdk,
     home,
     base: start,
   })
+  const searchQuery = createMemo(() => ({ value: filter(), base: start(), home: home() }))
+  const [results, { refetch: retrySearch }] = createResource(searchQuery, async (query) => ({
+    query,
+    ...(await directories(query.value)),
+  }))
+  const currentResult = createMemo(() => {
+    const value = results.latest
+    return value?.query === searchQuery() ? value : undefined
+  })
+  const canRetrySearch = () => !needsBase() && !results.loading && currentResult()?.failed === true
+  const canRetry = () => canRetryPath() || canRetrySearch()
+  const emptyMessage = () => {
+    if (needsBase()) return language.t(fallbackPath.loading ? "common.loading" : "dialog.directory.readError")
+    if (results.loading) return language.t("common.loading")
+    if (canRetrySearch()) return language.t("dialog.directory.searchError")
+    return language.t("dialog.directory.empty")
+  }
 
   const recentProjects = createMemo(() => {
     const projects = serverCtx.projects.list()
@@ -108,11 +124,10 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
       })
   })
 
-  const items = async (value: string) => {
-    const results = await directories(value)
-    const directoryRows = results.map((absolute) => toRow(absolute, home(), "folders"))
+  const items = createMemo(() => {
+    const directoryRows = (currentResult()?.paths ?? []).map((absolute) => toRow(absolute, home(), "folders"))
     return uniqueRows([...recentProjects(), ...directoryRows])
-  }
+  })
 
   function resolve(absolute: string) {
     props.onSelect(props.multiple ? [absolute] : absolute)
@@ -123,10 +138,28 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
     <Dialog title={props.title ?? language.t("command.project.open")}>
       <List
         class="px-3"
-        search={{ placeholder: language.t("dialog.directory.search.placeholder"), autofocus: true }}
-        emptyMessage={language.t("dialog.directory.empty")}
+        search={{
+          placeholder: language.t("dialog.directory.search.placeholder"),
+          autofocus: true,
+          action: (
+            <Show when={canRetry()}>
+              <Button
+                size="small"
+                variant="ghost"
+                onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+                  event.currentTarget.parentElement?.querySelector("input")?.focus()
+                  if (canRetryPath()) void retryPath()
+                  else if (canRetrySearch()) void retrySearch()
+                }}
+              >
+                {language.t("dialog.directory.retry")}
+              </Button>
+            </Show>
+          ),
+        }}
+        emptyMessage={emptyMessage()}
         loadingMessage={language.t("common.loading")}
-        items={items}
+        items={items()}
         key={(x) => x.absolute}
         filterKeys={["search"]}
         groupBy={(item) => item.group}
@@ -142,6 +175,7 @@ export function DialogSelectDirectory(props: DialogSelectDirectoryProps) {
         onKeyEvent={(e, item) => {
           if (e.key !== "Tab") return
           if (e.shiftKey) return
+          if (canRetry()) return
           if (!item) return
 
           e.preventDefault()

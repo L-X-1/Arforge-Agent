@@ -1,4 +1,7 @@
+import { dict as en } from "./en"
+
 export const dict = {
+  ...en,
   "command.category.suggested": "Sugerido",
   "command.category.view": "Ver",
   "command.category.project": "Proyecto",
@@ -105,7 +108,6 @@ export const dict = {
   "dialog.provider.group.popular": "Popular",
   "dialog.provider.group.other": "Otro",
   "dialog.provider.tag.recommended": "Recomendado",
-  "dialog.provider.arforge.note": "Modelos seleccionados incluyendo Claude, GPT, Gemini y más",
   "dialog.provider.arforge.tagline": "Modelos optimizados y fiables",
   "dialog.provider.arforgeGo.tagline": "Suscripción económica para todos",
   "dialog.provider.anthropic.note": "Acceso directo a modelos Claude, incluyendo Pro y Max",
@@ -138,13 +140,6 @@ export const dict = {
   "provider.connect.apiKey.label": "Clave API de {{provider}}",
   "provider.connect.apiKey.placeholder": "Clave API",
   "provider.connect.apiKey.required": "La clave API es obligatoria",
-  "provider.connect.arforgeZen.line1":
-    "Arforge Zen te da acceso a un conjunto curado de modelos fiables optimizados para agentes de programación.",
-  "provider.connect.arforgeZen.line2":
-    "Con una sola clave API obtendrás acceso a modelos como Claude, GPT, Gemini, GLM y más.",
-  "provider.connect.arforgeZen.visit.prefix": "Visita ",
-  "provider.connect.arforgeZen.visit.link": "Unavailable",
-  "provider.connect.arforgeZen.visit.suffix": " para obtener tu clave API.",
   "provider.connect.oauth.code.visit.prefix": "Visita ",
   "provider.connect.oauth.code.visit.link": "este enlace",
   "provider.connect.oauth.code.visit.suffix":
@@ -319,6 +314,8 @@ export const dict = {
   "mcp.status.connected": "conectado",
   "mcp.status.failed": "fallido",
   "mcp.status.needs_auth": "necesita auth",
+  "mcp.status.needs_client_registration": "necesita registro del cliente",
+  "mcp.status.needs_approval": "necesita aprobación",
   "mcp.auth.clickToAuthenticate": "Haz clic para autenticar",
   "mcp.status.disabled": "deshabilitado",
 
@@ -612,8 +609,6 @@ export const dict = {
   "home.sessions.group.today": "Hoy",
   "home.sessions.group.yesterday": "Ayer",
   "home.sessions.group.older": "Anteriores",
-  "home.providerTip":
-    "Conéctate a más de 75 proveedores para usar otros modelos, como Claude, GPT, Gemini y muchos más",
 
   "session.tab.session": "Sesión",
   "session.tab.review": "Revisión",
@@ -1319,7 +1314,7 @@ export const dict = {
   "controlCenter.m174": "Restaurar",
   "controlCenter.m175": "Historial de ejecución persistente",
   "controlCenter.m176":
-    "Lea los artefactos de mensajes, rastreo y transacciones de Python Core a través del tipo compartido Server API. Los informes son de solo lectura y siguen siendo propiedad de una fuente persistente.",
+    "Lea los artefactos de mensajes, rastreo y transacciones de Arforge Core a través del tipo compartido Server API. Los informes son de solo lectura y siguen siendo propiedad de una fuente persistente.",
   "controlCenter.m177": "Límite",
   "controlCenter.m178": "Actualizar",
   "controlCenter.m179": "archivos ·",
@@ -1372,6 +1367,44 @@ export const dict = {
   "controlCenter.m222": "Error de diagnóstico profundo desconocido",
   "controlCenter.m223": "Evolución gobernada",
   "controlCenter.m225": "Runtime Insight",
-  "controlCenter.m226": "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
-  "controlCenter.m224": "Revisa candidatos de políticas propuestos a partir de evidencias de aprendizaje y controla los cambios de capacidad mediante evaluación aislada, aprobación humana, despliegue gradual y reversión.",
+  "controlCenter.m226":
+    "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
+  "controlCenter.m224":
+    "Revisa candidatos de políticas propuestos a partir de evidencias de aprendizaje y controla los cambios de capacidad mediante evaluación aislada, aprobación humana, despliegue gradual y reversión.",
+  "controlCenter.m227": "Personal Workspace",
+  "controlCenter.m228": "Unified safe view of Project, Location, Session, Task, Run, and background jobs.",
+  "controlCenter.m229": "Security",
+  "controlCenter.m230": "Signature",
+  "controlCenter.m231": "Permissions",
+  "controlCenter.m232": "Egress",
+  "controlCenter.m233": "Secrets",
+  "controlCenter.m234": "Compatibility",
+  "controlCenter.m235": "Security findings",
+  "controlCenter.m236": "Plugin changes create a durable ControlRun and require fresh human approval.",
+  "controlCenter.m237": "Plugin candidate is blocked by the security contract.",
+  "controlCenter.m239": "Archivo de copia de seguridad",
+  "controlCenter.m240": "Verificación SHA-256",
+  "controlCenter.m241": "Comprobación del catálogo del archivo",
+  "controlCenter.m242": "presente",
+  "controlCenter.m243": "ausente",
+  "controlCenter.m244": "ilegible",
+  "controlCenter.m245": "verificado",
+  "controlCenter.m246": "discrepancia",
+  "controlCenter.m247": "sin verificar",
+  "controlCenter.m248": "registrado",
+  "controlCenter.m249": "no registrado",
+  "controlCenter.m250": "Simulacro de recuperación verificado",
+  "controlCenter.m251": "Simulacro de recuperación fallido",
+  "controlCenter.m252": "Aún no hay simulacro de recuperación",
+  "controlCenter.m253": "No vinculado a la copia de seguridad actual",
+  "controlCenter.m254": "Tareas programadas de copia de seguridad de Windows",
+  "controlCenter.m255": "Última ejecución",
+  "controlCenter.m256": "Código de salida",
+  "controlCenter.m257": "correcto",
+  "controlCenter.m258": "fallido",
+  "controlCenter.m259": "en ejecución",
+  "controlCenter.m260": "nunca ejecutada",
+  "controlCenter.m261": "deshabilitada",
+  "controlCenter.m262": "Estado desconocido de la tarea programada",
+  "controlCenter.m263": "Informe histórico de simulacro de recuperación (archivo actual sin verificar)",
 }

@@ -9,6 +9,7 @@ export interface DialogProps extends ParentProps {
   containerClass?: ComponentProps<"div">["class"]
   classList?: ComponentProps<"div">["classList"]
   fit?: boolean
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 export interface DialogHeaderProps extends ParentProps {
@@ -80,7 +81,7 @@ export function DialogHeader(props: DialogHeaderProps) {
 }
 
 export function Dialog(props: DialogProps) {
-  const [local] = splitProps(props, ["size", "variant", "class", "containerClass", "classList", "fit", "children"])
+  const [local] = splitProps(props, ["size", "variant", "class", "containerClass", "classList", "fit", "children", "onCloseAutoFocus"])
 
   return (
     <div
@@ -92,6 +93,7 @@ export function Dialog(props: DialogProps) {
       <div data-slot="dialog-container" data-arforge-material="dialog" class={local.containerClass}>
         <Kobalte.Content
           data-slot="dialog-content"
+          onCloseAutoFocus={local.onCloseAutoFocus}
           classList={{
             ...local.classList,
             [local.class ?? ""]: !!local.class,

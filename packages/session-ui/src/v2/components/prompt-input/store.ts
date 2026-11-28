@@ -1,4 +1,4 @@
-import { batch, type Accessor } from "solid-js"
+import { batch, createSignal, type Accessor, type Signal } from "solid-js"
 import type { SetStoreFunction, Store } from "solid-js/store"
 import type {
   PromptInputV2AgentPart,
@@ -17,6 +17,22 @@ export type PromptInputV2StoreTuple = [
 
 export type PromptInputV2StoreInput = PromptInputV2StoreTuple | Accessor<PromptInputV2StoreTuple>
 
+export type PromptInputV2AttachmentReadIssue = "unsupported" | "read-failed"
+
+// Reads and their feedback can outlive a mounted composer.
+const attachmentReads = new WeakMap<Store<PromptInputV2PersistedState>, {
+  pending: Signal<number>
+  issues: Signal<PromptInputV2AttachmentReadIssue[]>
+}>()
+
+function attachmentReadState(store: Store<PromptInputV2PersistedState>) {
+  const existing = attachmentReads.get(store)
+  if (existing) return existing
+  const state = { pending: createSignal(0), issues: createSignal<PromptInputV2AttachmentReadIssue[]>([]) }
+  attachmentReads.set(store, state)
+  return state
+}
+
 export function createPromptInputV2Store(input: PromptInputV2StoreInput) {
   const tuple = () => (typeof input === "function" ? input() : input)
   const store = () => {
@@ -28,6 +44,41 @@ export function createPromptInputV2Store(input: PromptInputV2StoreInput) {
   return {
     get state() {
       return store()
+    },
+    attachmentsPending: () => attachmentReadState(store()).pending[0]() > 0,
+    takeAttachmentReadIssues() {
+      const [issues, setIssues] = attachmentReadState(store()).issues
+      const queued = issues()
+      if (queued.length > 0) setIssues([])
+      return queued
+    },
+    capture() {
+      // Resolve both halves now: an async attachment must never follow the active tab.
+      const captured = store()
+      const setCaptured = setStore()
+      const reads = attachmentReadState(captured)
+      return {
+        current: () => captured.prompt,
+        cursor: () => captured.cursor,
+        queueAttachmentReadIssue(issue: PromptInputV2AttachmentReadIssue) {
+          reads.issues[1]((issues) => [...issues, issue])
+        },
+        async trackAttachmentRead<T>(read: () => Promise<T>) {
+          const [, setPending] = reads.pending
+          setPending((count) => count + 1)
+          try {
+            return await read()
+          } finally {
+            setPending((count) => count - 1)
+          }
+        },
+        set(prompt: PromptInputV2Prompt, cursor?: number) {
+          batch(() => {
+            setCaptured("prompt", prompt)
+            if (cursor !== undefined) setCaptured("cursor", cursor)
+          })
+        },
+      }
     },
     setPrompt(prompt: PromptInputV2Prompt, cursor?: number) {
       batch(() => {

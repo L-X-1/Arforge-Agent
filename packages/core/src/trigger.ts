@@ -1,6 +1,7 @@
 export * as TriggerV2 from "./trigger"
 
 import { Trigger } from "@arforge-ai/schema/trigger"
+import { ScheduledPrompt } from "@arforge-ai/schema/scheduled-prompt"
 import { Context, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "./effect/app-node"
 import { ScheduledPromptV2 } from "./scheduled-prompt"
@@ -188,7 +189,7 @@ const executeLocal = (
     }
     if (input.action === "create") {
       const body = input.body!
-      const allowed = new Set(["name", "cron", "cron_expression", "prompt", "recurring", "durable", "enabled"])
+      const allowed = new Set(["name", "cron", "cron_expression", "timezone", "prompt", "recurring", "durable", "enabled"])
       const unexpected = Object.keys(body)
         .filter((key) => !allowed.has(key))
         .toSorted()
@@ -207,6 +208,7 @@ const executeLocal = (
         return {
           name: ScheduledPromptV2.Name.make(name),
           cron: ScheduledPromptV2.Cron.make(cron),
+          timezone: body.timezone === undefined ? undefined : ScheduledPrompt.Timezone.make(requireString(body.timezone, "timezone")),
           prompt: ScheduledPromptV2.Prompt.make(body.prompt as string),
           recurring: requireOptionalBoolean(body.recurring, "recurring") ?? true,
           durable: requireOptionalBoolean(body.durable, "durable") ?? true,
@@ -217,6 +219,7 @@ const executeLocal = (
         sessionID: input.sessionID,
         name: prepared.name,
         cron: prepared.cron,
+        timezone: prepared.timezone,
         prompt: prepared.prompt,
         recurring: prepared.recurring,
         durable: prepared.durable,
@@ -226,7 +229,6 @@ const executeLocal = (
     }
 
     const scheduleID = yield* attempt(() => ScheduledPromptV2.ID.make(input.triggerID))
-    const current = yield* schedules.get({ sessionID: input.sessionID, scheduleID })
     if (input.action === "run")
       return yield* schedules.runRequested({
         sessionID: input.sessionID,
@@ -234,7 +236,7 @@ const executeLocal = (
       })
 
     const body = input.body!
-    const allowed = new Set(["name", "cron", "cron_expression", "prompt", "recurring", "enabled"])
+    const allowed = new Set(["name", "cron", "cron_expression", "timezone", "prompt", "recurring", "enabled", "expectedRevision"])
     const unexpected = Object.keys(body)
       .filter((key) => !allowed.has(key))
       .toSorted()
@@ -243,9 +245,14 @@ const executeLocal = (
     if (body.cron !== undefined && body.cron_expression !== undefined)
       return yield* runtime("INVALID_BODY", "provide only one of cron or cron_expression")
     const cron = body.cron_expression ?? body.cron
+    const expectedRevision = body.expectedRevision
+    if (expectedRevision !== undefined &&
+        (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision <= 0))
+      return yield* runtime("INVALID_BODY", "expectedRevision must be a positive integer")
     const changes = yield* attempt(() => ({
       name: body.name === undefined ? undefined : ScheduledPromptV2.Name.make(requireString(body.name, "name")),
       cron: cron === undefined ? undefined : ScheduledPromptV2.Cron.make(requireString(cron, "cron")),
+      timezone: body.timezone === undefined ? undefined : ScheduledPrompt.Timezone.make(requireString(body.timezone, "timezone")),
       prompt:
         body.prompt === undefined ? undefined : ScheduledPromptV2.Prompt.make(requireString(body.prompt, "prompt")),
       recurring: requireOptionalBoolean(body.recurring, "recurring"),
@@ -254,6 +261,7 @@ const executeLocal = (
     return yield* schedules.update({
       sessionID: input.sessionID,
       scheduleID,
+      expectedRevision,
       ...changes,
     })
   })

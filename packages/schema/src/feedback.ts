@@ -54,6 +54,7 @@ export const Page = Schema.Struct({
   items: Schema.Array(Entry),
   count: NonNegativeInt,
   total: NonNegativeInt,
+  nextBefore: ID.pipe(optional),
 }).annotate({ identifier: "Feedback.Page" })
 export interface Page extends Schema.Schema.Type<typeof Page> {}
 

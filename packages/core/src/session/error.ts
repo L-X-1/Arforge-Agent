@@ -11,6 +11,10 @@ export class MessageDecodeError extends Schema.TaggedErrorClass<MessageDecodeErr
   }
 }
 
+export class RenameConflictError extends Schema.TaggedErrorClass<RenameConflictError>()("Session.RenameConflictError", {
+  sessionID: SessionSchema.ID,
+}) {}
+
 export class ContextSnapshotDecodeError extends Schema.TaggedErrorClass<ContextSnapshotDecodeError>()(
   "Session.ContextSnapshotDecodeError",
   {

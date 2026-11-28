@@ -2,6 +2,8 @@
 
 更新时间：2026-07-28
 
+> 此文件记录 2026-07-28 的 Python Bridge 迁移验收。下文的 191 项、`arforge.bridge` 和 `packages/agent-python` 检查属于那次迁移。当前的 `fusion:capabilities` 指向 UI 能力审计。现行会话装配、兼容层和退役范围见[当前架构与清理审查](../docs/ARCHITECTURE_AUDIT.md)。
+
 ## 目的
 
 旧 Python/Tauri 入口不能仅凭“新工程看起来有类似功能”就删除。本门禁把当前

@@ -1,12 +1,14 @@
 import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { and, eq, sql } from "drizzle-orm"
 import { Database } from "@arforge-ai/core/database/database"
+import { usesPostgres } from "@arforge-ai/core/database/dialect"
+import * as TransactionEffects from "@arforge-ai/core/database/transaction-effects"
 import { ProjectDirectoryTable, ProjectTable } from "@arforge-ai/core/project/sql"
 import { ProjectDirectories } from "@arforge-ai/core/project/directories"
 import { SessionTable } from "@arforge-ai/core/session/sql"
 import { WorkspaceTable } from "@arforge-ai/core/control-plane/workspace.sql"
 import { Flag } from "@arforge-ai/core/flag/flag"
-import { GlobalBus } from "@/bus/global"
+import { KeyedMutex } from "@arforge-ai/core/effect/keyed-mutex"
 import { which } from "@arforge-ai/core/util/which"
 import { Command } from "@/command"
 import { InstanceState } from "@/effect/instance-state"
@@ -31,6 +33,11 @@ export const Event = {
 }
 
 type Row = typeof ProjectTable.$inferSelect
+
+// Keep event and HTTP response ordering even when several writers share one millisecond.
+function projectUpdatedAt(now = Date.now()) {
+  return sql`case when ${ProjectTable.time_updated} >= ${now} then ${ProjectTable.time_updated} + 1 else ${now} end`
+}
 
 export function fromRow(row: Row): Info {
   const icon =
@@ -72,9 +79,16 @@ export const UpdatePayload = Schema.Struct({
 }).annotate({ identifier: "ProjectUpdateInput" })
 export type UpdatePayload = Types.DeepMutable<Schema.Schema.Type<typeof UpdatePayload>>
 
+type UpdateScope = { principal: Database.Principal; worktree?: string; defaultColor?: boolean }
+
 export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Project.NotFoundError", {
   projectID: ProjectV2.ID,
 }) {}
+
+function sandboxKey(directory: string) {
+  const resolved = FSUtil.resolve(directory)
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved
+}
 
 // ---------------------------------------------------------------------------
 // Effect service
@@ -91,7 +105,7 @@ export interface Interface {
   readonly discover: (input: Info) => Effect.Effect<void>
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: ProjectV2.ID) => Effect.Effect<Info | undefined>
-  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
+  readonly update: (input: UpdateInput, scope?: UpdateScope) => Effect.Effect<Info, NotFoundError>
   readonly initGit: (input: { directory: string; project: Info }) => Effect.Effect<Info>
   readonly setInitialized: (id: ProjectV2.ID) => Effect.Effect<void>
   readonly sandboxes: (id: ProjectV2.ID) => Effect.Effect<string[]>
@@ -130,13 +144,31 @@ const layer = Layer.effect(
       Effect.catch(() => Effect.succeed({ code: 1, text: "", stderr: "" } satisfies GitResult)),
     )
 
-    const emitUpdated = (data: Info) =>
-      Effect.sync(() =>
-        GlobalBus.emit("event", {
-          directory: "global",
-          project: data.id,
-          payload: { type: Event.Updated.type, properties: data },
-        }),
+    const publications = yield* KeyedMutex.make<ProjectV2.ID>()
+    const emitUpdated = (saved: Row) =>
+      TransactionEffects.afterCommit(
+        db.$client,
+        publications.withLock(saved.id)(
+          Effect.gen(function* () {
+            // Discovery can finish recording its directory after a PATCH has
+            // committed. Publish the latest row in the same order on both feeds.
+            const principal = { tenantID: saved.tenant_id, userID: saved.owner_user_id }
+            const row = yield* db
+              .select()
+              .from(ProjectTable)
+              .where(
+                and(
+                  eq(ProjectTable.id, saved.id),
+                  eq(ProjectTable.tenant_id, principal.tenantID),
+                  eq(ProjectTable.owner_user_id, principal.userID),
+                ),
+              )
+              .get()
+              .pipe(Effect.orDie)
+            if (!row) return
+            yield* Database.principalContext(principal, events.publish(Event.Updated, fromRow(row)))
+          }),
+        ),
       )
 
     const fakeVcs = Schema.decodeUnknownSync(Schema.optional(Project.Vcs))(Flag.ARFORGE_FAKE_VCS)
@@ -148,7 +180,7 @@ const layer = Layer.effect(
       newID: ProjectV2.ID,
     ) {
       if (!oldID) return
-      if (oldID === ProjectV2.ID.global) return
+      if (ProjectV2.ID.isGlobal(oldID)) return
       if (oldID === newID) return
 
       yield* db
@@ -196,7 +228,7 @@ const layer = Layer.effect(
       projectID: ProjectV2.ID
       directory: string
     }) {
-      if (input.projectID === ProjectV2.ID.global) return
+      if (ProjectV2.ID.isGlobal(input.projectID)) return
       const opened = AbsolutePath.make(FSUtil.resolve(input.directory))
       yield* projectDirectories
         .create({
@@ -214,7 +246,7 @@ const layer = Layer.effect(
       yield* Effect.logInfo("fromDirectory", { directory })
 
       const data = yield* projectV2.resolve(AbsolutePath.make(directory))
-      const worktree = data.id === ProjectV2.ID.make("global") && !data.vcs ? "/" : data.directory
+      const worktree = ProjectV2.ID.isGlobal(data.id) && !data.vcs ? "/" : data.directory
 
       // Phase 2: upsert
       const projectID = ProjectV2.ID.make(data.id)
@@ -234,12 +266,12 @@ const layer = Layer.effect(
 
       const result: Info = {
         ...existing,
-        worktree: projectID === ProjectV2.ID.global ? worktree : existing.worktree,
+        worktree: ProjectV2.ID.isGlobal(projectID) ? worktree : existing.worktree,
         vcs: data.vcs?.type ?? fakeVcs,
         time: { ...existing.time, updated: Date.now() },
       }
       if (
-        projectID !== ProjectV2.ID.global &&
+        !ProjectV2.ID.isGlobal(projectID) &&
         data.directory !== result.worktree &&
         !result.sandboxes.includes(data.directory)
       )
@@ -254,45 +286,51 @@ const layer = Layer.effect(
         { concurrency: "unbounded" },
       ).pipe(Effect.map((arr) => arr.filter((x): x is string => x !== undefined)))
 
-      yield* db
-        .insert(ProjectTable)
-        .values({
-          id: result.id,
-          worktree: AbsolutePath.make(result.worktree),
-          vcs: result.vcs ?? null,
-          name: result.name,
-          icon_url: result.icon?.url,
-          icon_url_override: result.icon?.override,
-          icon_color: result.icon?.color,
-          time_created: result.time.created,
-          time_updated: result.time.updated,
-          time_initialized: result.time.initialized,
-          sandboxes: result.sandboxes.map((sandbox) => AbsolutePath.make(sandbox)),
-          commands: result.commands,
-        })
-        .onConflictDoUpdate({
-          target: ProjectTable.id,
-          set: {
-            worktree: AbsolutePath.make(result.worktree),
-            vcs: result.vcs ?? null,
-            name: result.name,
-            icon_url: result.icon?.url,
-            icon_url_override: result.icon?.override,
-            icon_color: result.icon?.color,
-            time_updated: result.time.updated,
-            time_initialized: result.time.initialized,
-            sandboxes: result.sandboxes.map((sandbox) => AbsolutePath.make(sandbox)),
-            commands: result.commands,
-          },
-        })
-        .run()
-        .pipe(Effect.orDie)
+      const values = {
+        id: result.id,
+        worktree: AbsolutePath.make(result.worktree),
+        vcs: result.vcs ?? null,
+        name: result.name,
+        icon_url: result.icon?.url,
+        icon_url_override: result.icon?.override,
+        icon_color: result.icon?.color,
+        time_created: result.time.created,
+        time_updated: result.time.updated,
+        time_initialized: result.time.initialized,
+        sandboxes: result.sandboxes.map((sandbox) => AbsolutePath.make(sandbox)),
+        commands: result.commands,
+      }
+      const refreshFields = {
+        worktree: values.worktree,
+        vcs: values.vcs,
+        time_updated: projectUpdatedAt(values.time_updated),
+        sandboxes: values.sandboxes,
+      }
+      // PostgreSQL's project visibility policy looks up the stored project row.
+      // Insert without RETURNING before requesting visibility in the same transaction.
+      const saved = yield* (usesPostgres && !row
+        ? db.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.insert(ProjectTable).values(values).onConflictDoNothing().run()
+              return yield* tx.update(ProjectTable).set(refreshFields).where(eq(ProjectTable.id, projectID)).returning().get()
+            }),
+          )
+        : db.insert(ProjectTable).values(values)
+            .onConflictDoUpdate({ target: ProjectTable.id, set: refreshFields }).returning().get()
+      ).pipe(Effect.orDie)
+      if (!saved) return yield* Effect.die(new Error(`Project not saved: ${projectID}`))
 
-      if (projectID !== ProjectV2.ID.global) {
+      if (!ProjectV2.ID.isGlobal(projectID)) {
+        const principal = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
         yield* db
           .update(SessionTable)
           .set({ project_id: projectID })
-          .where(and(eq(SessionTable.project_id, ProjectV2.ID.global), eq(SessionTable.directory, data.directory)))
+          .where(and(
+            eq(SessionTable.project_id, data.fallbackID ?? ProjectV2.ID.global),
+            eq(SessionTable.directory, data.directory),
+            eq(SessionTable.tenant_id, principal.tenantID),
+            eq(SessionTable.owner_user_id, principal.userID),
+          ))
           .run()
           .pipe(Effect.orDie)
       }
@@ -302,11 +340,12 @@ const layer = Layer.effect(
         directory: data.directory,
       })
 
-      yield* emitUpdated(result)
-      if (projectID !== ProjectV2.ID.global && data.vcs?.type === "git") {
-        yield* projectV2.commit({ store: data.vcs.store, id: data.id })
+      const project = fromRow(saved)
+      yield* emitUpdated(saved)
+      if (!ProjectV2.ID.isGlobal(projectID) && data.vcs?.type === "git") {
+        yield* projectV2.commit({ store: data.vcs.store, id: data.repositoryID ?? data.id })
       }
-      return { project: result, sandbox: data.vcs ? data.directory : worktree }
+      return { project, sandbox: data.vcs ? data.directory : worktree }
     })
 
     const discover = Effect.fn("Project.discover")(function* (input: Info) {
@@ -328,9 +367,20 @@ const layer = Layer.effect(
       const base64 = Buffer.from(buffer).toString("base64")
       const mime = FSUtil.mimeType(shortest)
       const url = `data:${mime};base64,${base64}`
-      yield* update({ projectID: input.id, icon: { url } }).pipe(
-        Effect.catchTag("Project.NotFoundError", () => Effect.void),
-      )
+      const saved = yield* db
+        .update(ProjectTable)
+        .set({ icon_url: url, time_updated: projectUpdatedAt() })
+        .where(
+          and(
+            eq(ProjectTable.id, input.id),
+            sql`coalesce(${ProjectTable.icon_url}, '') = ''`,
+            sql`coalesce(${ProjectTable.icon_url_override}, '') = ''`,
+          ),
+        )
+        .returning()
+        .get()
+        .pipe(Effect.orDie)
+      if (saved) yield* emitUpdated(saved)
     })
 
     const list = Effect.fn("Project.list")(function* () {
@@ -342,7 +392,27 @@ const layer = Layer.effect(
       return row ? fromRow(row) : undefined
     })
 
-    const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
+    const update = Effect.fn("Project.update")(function* (input: UpdateInput, scope?: UpdateScope) {
+      const worktree = scope?.worktree
+      // Windows routes and stored project rows can use different separators for the same worktree.
+      const worktreeFilter = !worktree
+        ? undefined
+        : process.platform === "win32"
+          ? eq(sql`replace(${ProjectTable.worktree}, ${"\\"}, '/')`, worktree.replaceAll("\\", "/"))
+          : eq(ProjectTable.worktree, AbsolutePath.make(worktree))
+      const projectFilter = and(
+        eq(ProjectTable.id, input.projectID),
+        scope && eq(ProjectTable.tenant_id, scope.principal.tenantID),
+        scope && eq(ProjectTable.owner_user_id, scope.principal.userID),
+        worktreeFilter,
+      )
+      const emptyIcon = scope?.defaultColor
+        ? and(
+            sql`coalesce(${ProjectTable.icon_color}, '') = ''`,
+            sql`coalesce(${ProjectTable.icon_url}, '') = ''`,
+            sql`coalesce(${ProjectTable.icon_url_override}, '') = ''`,
+          )
+        : undefined
       const result = yield* db
         .update(ProjectTable)
         .set({
@@ -351,15 +421,20 @@ const layer = Layer.effect(
           icon_url_override: input.icon?.override,
           icon_color: input.icon?.color,
           commands: input.commands,
-          time_updated: Date.now(),
+          time_updated: projectUpdatedAt(),
         })
-        .where(eq(ProjectTable.id, input.projectID))
+        .where(and(projectFilter, emptyIcon))
         .returning()
         .get()
         .pipe(Effect.orDie)
+      if (!result && emptyIcon) {
+        // Another client already supplied an appearance. Return it without a write or an event.
+        const existing = yield* db.select().from(ProjectTable).where(projectFilter).get().pipe(Effect.orDie)
+        if (existing) return fromRow(existing)
+      }
       if (!result) return yield* new NotFoundError({ projectID: input.projectID })
       const data = fromRow(result)
-      yield* emitUpdated(data)
+      yield* emitUpdated(result)
       return data
     })
 
@@ -377,7 +452,7 @@ const layer = Layer.effect(
     const setInitialized = Effect.fn("Project.setInitialized")(function* (id: ProjectV2.ID) {
       yield* db
         .update(ProjectTable)
-        .set({ time_initialized: Date.now() })
+        .set({ time_initialized: Date.now(), time_updated: projectUpdatedAt() })
         .where(eq(ProjectTable.id, id))
         .run()
         .pipe(Effect.orDie)
@@ -419,32 +494,32 @@ const layer = Layer.effect(
       if (!row) throw new Error(`Project not found: ${id}`)
       const sandbox = AbsolutePath.make(directory)
       const sboxes = [...row.sandboxes]
-      if (!sboxes.includes(sandbox)) sboxes.push(sandbox)
+      if (!sboxes.some((item) => sandboxKey(item) === sandboxKey(sandbox))) sboxes.push(sandbox)
       const result = yield* db
         .update(ProjectTable)
-        .set({ sandboxes: sboxes, time_updated: Date.now() })
+        .set({ sandboxes: sboxes, time_updated: projectUpdatedAt() })
         .where(eq(ProjectTable.id, id))
         .returning()
         .get()
         .pipe(Effect.orDie)
       if (!result) throw new Error(`Project not found: ${id}`)
-      yield* emitUpdated(fromRow(result))
+      yield* emitUpdated(result)
     })
 
     const removeSandbox = Effect.fn("Project.removeSandbox")(function* (id: ProjectV2.ID, directory: string) {
       const row = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get().pipe(Effect.orDie)
       if (!row) throw new Error(`Project not found: ${id}`)
-      const sandbox = AbsolutePath.make(directory)
-      const sboxes = row.sandboxes.filter((s) => s !== sandbox)
+      const sandbox = sandboxKey(directory)
+      const sboxes = row.sandboxes.filter((item) => sandboxKey(item) !== sandbox)
       const result = yield* db
         .update(ProjectTable)
-        .set({ sandboxes: sboxes, time_updated: Date.now() })
+        .set({ sandboxes: sboxes, time_updated: projectUpdatedAt() })
         .where(eq(ProjectTable.id, id))
         .returning()
         .get()
         .pipe(Effect.orDie)
       if (!result) throw new Error(`Project not found: ${id}`)
-      yield* emitUpdated(fromRow(result))
+      yield* emitUpdated(result)
     })
 
     return Service.of({

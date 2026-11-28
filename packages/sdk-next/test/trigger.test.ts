@@ -4,21 +4,27 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Flag } from "@arforge-ai/core/flag/flag"
 import { Effect } from "effect"
+import { localModel } from "./fixture/model"
 
 test("embedded trigger client and scheduled-prompt client share one durable local state", async () => {
   const directory = await mkdtemp(join(tmpdir(), "arforge-trigger-"))
   const database = Flag.ARFORGE_DB
   Flag.ARFORGE_DB = join(directory, "arforge.sqlite")
-  const { AbsolutePath, Arforge, Location, Session, Trigger } = await import("../src")
+  const { AbsolutePath, Arforge, Location, Model, Provider, Session, Trigger } = await import("../src")
   const sessionID = Session.ID.make(`ses_trigger_${crypto.randomUUID()}`)
   const local = Trigger.ProfileName.make("local")
 
   try {
+    using fixture = await localModel(directory)
     const program = Effect.gen(function* () {
       const arforge = yield* Arforge.create()
       yield* arforge.sessions.create({
         id: sessionID,
         location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+      })
+      yield* arforge.sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ id: Model.ID.make(fixture.model.id), providerID: Provider.ID.make(fixture.model.providerID) }),
       })
       expect(yield* arforge.triggers.profiles()).toMatchObject({
         count: 1,

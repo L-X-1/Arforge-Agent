@@ -4,6 +4,7 @@ import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"
+import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { Global } from "@arforge-ai/core/global"
 import { Location } from "@arforge-ai/core/location"
 import { AbsolutePath, RelativePath } from "@arforge-ai/core/schema"
@@ -26,13 +27,7 @@ describe("Snapshot", () => {
               await fs.mkdir(location, { recursive: true })
               await fs.writeFile(path.join(location, "tracked.txt"), "one\n")
               await fs.writeFile(path.join(project, "outside.txt"), "outside\n")
-              await $`git init`.cwd(project).quiet()
-              await $`git config core.fsmonitor false`.cwd(project).quiet()
-              await $`git config commit.gpgsign false`.cwd(project).quiet()
-              await $`git config user.email test@arforge.test`.cwd(project).quiet()
-              await $`git config user.name Test`.cwd(project).quiet()
-              await $`git add .`.cwd(project).quiet()
-              await $`git commit -m initial`.cwd(project).quiet()
+              await initializeSnapshotRepo(project)
             })
 
             const layer = snapshotLayer(tmp.path, location)
@@ -98,31 +93,23 @@ describe("Snapshot", () => {
             yield* Effect.promise(async () => {
               await fs.mkdir(project)
               await fs.writeFile(path.join(project, "tracked.txt"), "main\n")
-              await $`git init`.cwd(project).quiet()
-              await $`git config core.fsmonitor false`.cwd(project).quiet()
-              await $`git config commit.gpgsign false`.cwd(project).quiet()
-              await $`git config user.email test@arforge.test`.cwd(project).quiet()
-              await $`git config user.name Test`.cwd(project).quiet()
-              await $`git add .`.cwd(project).quiet()
-              await $`git commit -m initial`.cwd(project).quiet()
+              await initializeSnapshotRepo(project)
               await $`git worktree add --detach ${linked} HEAD`.cwd(project).quiet()
             })
 
             const capture = (directory: string) =>
               Effect.gen(function* () {
                 const snapshot = yield* Snapshot.Service
-                return yield* snapshot.capture()
+                const { project } = yield* Location.Service
+                return { projectID: project.id, snapshot: yield* snapshot.capture() }
               }).pipe(Effect.provide(snapshotLayer(tmp.path, directory)))
-            expect(yield* capture(project)).toBeDefined()
-            expect(yield* capture(linked)).toBeDefined()
+            const mainCapture = yield* capture(project)
+            const linkedCapture = yield* capture(linked)
+            expect(mainCapture.snapshot).toBeDefined()
+            expect(linkedCapture.snapshot).toBeDefined()
+            expect(linkedCapture.projectID).toBe(mainCapture.projectID)
 
-            const projectID = yield* Effect.gen(function* () {
-              return (yield* Location.Service).project.id
-            }).pipe(
-              Effect.provide(
-                AppNodeBuilder.build(Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(project) }))),
-              ),
-            )
+            const projectID = mainCapture.projectID
             expect(
               yield* Effect.promise(() => fs.stat(path.join(tmp.path, "snapshot", projectID, Hash.fast(project)))),
             ).toBeDefined()
@@ -148,13 +135,7 @@ describe("Snapshot", () => {
             yield* Effect.promise(async () => {
               await fs.mkdir(project)
               await fs.writeFile(path.join(project, "tracked.txt"), "one\n")
-              await $`git init`.cwd(project).quiet()
-              await $`git config core.fsmonitor false`.cwd(project).quiet()
-              await $`git config commit.gpgsign false`.cwd(project).quiet()
-              await $`git config user.email test@arforge.test`.cwd(project).quiet()
-              await $`git config user.name Test`.cwd(project).quiet()
-              await $`git add .`.cwd(project).quiet()
-              await $`git commit -m initial`.cwd(project).quiet()
+              await initializeSnapshotRepo(project)
             })
 
             yield* Effect.gen(function* () {
@@ -177,8 +158,17 @@ describe("Snapshot", () => {
   )
 })
 
+async function initializeSnapshotRepo(project: string) {
+  await $`git init --template=`.cwd(project).quiet()
+  await $`git config core.fsmonitor false`.cwd(project).quiet()
+  await $`git add .`.cwd(project).quiet()
+  await $`git -c commit.gpgsign=false -c user.email=test@arforge.test -c user.name=Test commit -m initial`
+    .cwd(project)
+    .quiet()
+}
+
 function snapshotLayer(data: string, directory: string) {
-  return AppNodeBuilder.build(Snapshot.node, [
+  return AppNodeBuilder.build(LayerNode.group([Snapshot.node, Location.node]), [
     [Location.node, Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) }))],
     [Global.node, Global.layerWith({ data, config: path.join(data, "config") })],
   ])

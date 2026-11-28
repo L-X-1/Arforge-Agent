@@ -30,6 +30,8 @@ export const FeedbackHandler = HttpApiBuilder.group(Api, "server.feedback", (han
           data: yield* (yield* FeedbackV2.Service).list({
             limit: ctx.query.limit,
             category: ctx.query.category,
+            sessionID: ctx.query.sessionID,
+            before: ctx.query.before,
           }),
         }
       }),

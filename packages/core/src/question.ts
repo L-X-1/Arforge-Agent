@@ -1,7 +1,7 @@
 export * as QuestionV2 from "./question"
 
 import { makeLocationNode } from "./effect/app-node"
-import { Context, Deferred, Effect, Layer, Schema } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schema } from "effect"
 import { Question } from "@arforge-ai/schema/question"
 import { EventV2 } from "./event"
 import { SessionSchema } from "./session/schema"
@@ -65,6 +65,7 @@ export class Service extends Context.Service<Service, Interface>()("@arforge/v2/
 interface Pending {
   readonly request: Request
   readonly deferred: Deferred.Deferred<ReadonlyArray<Answer>, RejectedError>
+  settling: boolean
 }
 
 /**
@@ -77,6 +78,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const events = yield* EventV2.Service
     const pending = new Map<ID, Pending>()
+    const publishOptions = { isolateListeners: true }
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(pending.values(), (item) => Deferred.fail(item.deferred, new RejectedError()), {
@@ -96,46 +98,64 @@ const layer = Layer.effect(
           const id = ID.ascending()
           const deferred = yield* Deferred.make<ReadonlyArray<Answer>, RejectedError>()
           const request: Request = { id, ...input }
-          pending.set(id, { request, deferred })
-          return yield* events.publish(Event.Asked, request).pipe(
+          pending.set(id, { request, deferred, settling: false })
+          return yield* events.publish(Event.Asked, request, publishOptions).pipe(
             Effect.andThen(restore(Deferred.await(deferred))),
             Effect.ensuring(
-              Effect.sync(() => {
-                pending.delete(id)
-              }),
+              // A reply may still be publishing after the ask has been interrupted.
+              Deferred.fail(deferred, new RejectedError()).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    pending.delete(id)
+                  }),
+                ),
+              ),
             ),
           )
         }),
       ),
     )
 
-    const reply = Effect.fn("QuestionV2.reply")((input: ReplyInput) =>
+    const settle = (requestID: ID, complete: (item: Pending) => Effect.Effect<boolean>) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
-          const existing = pending.get(input.requestID)
-          if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* events.publish(Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            answers: input.answers.map((answer) => [...answer]),
-          })
-          yield* Deferred.succeed(existing.deferred, input.answers)
-          pending.delete(input.requestID)
+          const item = pending.get(requestID)
+          if (!item || item.settling) return yield* new NotFoundError({ requestID })
+          item.settling = true
+          return yield* Effect.suspend(() => complete(item)).pipe(
+            Effect.flatMap((accepted) => (accepted ? Effect.void : new NotFoundError({ requestID }))),
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (Exit.isSuccess(exit)) pending.delete(requestID)
+                else item.settling = false
+              }),
+            ),
+          )
+        }),
+      )
+
+    const reply = Effect.fn("QuestionV2.reply")((input: ReplyInput) =>
+      settle(input.requestID, ({ request, deferred }) =>
+        Effect.gen(function* () {
+          yield* events.publish(
+            Event.Replied,
+            { sessionID: request.sessionID, requestID: request.id, answers: input.answers.map((answer) => [...answer]) },
+            publishOptions,
+          )
+          return yield* Deferred.succeed(deferred, input.answers)
         }),
       ),
     )
 
     const reject = Effect.fn("QuestionV2.reject")((requestID: ID) =>
-      Effect.uninterruptible(
+      settle(requestID, ({ request, deferred }) =>
         Effect.gen(function* () {
-          const existing = pending.get(requestID)
-          if (!existing) return yield* new NotFoundError({ requestID })
-          yield* events.publish(Event.Rejected, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-          })
-          yield* Deferred.fail(existing.deferred, new RejectedError())
-          pending.delete(requestID)
+          yield* events.publish(
+            Event.Rejected,
+            { sessionID: request.sessionID, requestID: request.id },
+            publishOptions,
+          )
+          return yield* Deferred.fail(deferred, new RejectedError())
         }),
       ),
     )

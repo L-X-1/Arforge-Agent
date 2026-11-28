@@ -1,6 +1,8 @@
 import type { DesktopMenuAction } from "@arforge-ai/app/desktop-menu"
+import type { BrowserWorkbenchPlatform } from "@arforge-ai/app/browser-workbench"
 import type { WslServersPlatform } from "@arforge-ai/app/wsl/types"
 import type { UpdaterState } from "@arforge-ai/app/updater"
+import type { NativeActionReceipt } from "@arforge-ai/core/runtime/native-action"
 export type {
   WslDistroProbe,
   WslInstalledDistro,
@@ -32,6 +34,7 @@ export type LinuxDisplayBackend = "wayland" | "auto"
 export type TitlebarTheme = {
   mode: "light" | "dark"
   scheme?: "system" | "light" | "dark"
+  locale?: string
 }
 export type FatalRendererError = {
   error: string
@@ -42,6 +45,7 @@ export type FatalRendererError = {
 }
 
 export type ElectronAPI = {
+  browserWorkbench?: BrowserWorkbenchPlatform
   killSidecar: () => Promise<void>
   installCli: () => Promise<string>
   awaitInitialization: () => Promise<ServerReadyData>
@@ -65,11 +69,13 @@ export type ElectronAPI = {
   storeClear: (name: string) => Promise<void>
   storeKeys: (name: string) => Promise<string[]>
   storeLength: (name: string) => Promise<number>
+  onPrepareClose: (callback: () => Promise<void>) => () => void
 
   getWindowCount: () => Promise<number>
   getWindowID: () => Promise<string>
   onMenuCommand: (cb: (id: string) => void) => () => void
   onDeepLink: (cb: (urls: string[]) => void) => () => void
+  onNativeActionReceipt: (cb: (receipt: NativeActionReceipt) => void) => () => void
 
   openDirectoryPicker: (opts?: {
     multiple?: boolean
@@ -86,7 +92,7 @@ export type ElectronAPI = {
   releasePickedFiles: (token: string) => Promise<void>
   getPathForFile: (file: File) => string
   saveFilePicker: (opts?: { title?: string; defaultPath?: string }) => Promise<string | null>
-  openLink: (url: string) => void
+  openLink: (url: string) => Promise<boolean>
   openPath: (path: string, app?: string) => Promise<void>
   revealPath: (path: string) => Promise<boolean>
   readClipboardImage: () => Promise<{ buffer: ArrayBuffer; width: number; height: number } | null>

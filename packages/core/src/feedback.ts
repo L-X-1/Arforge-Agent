@@ -1,7 +1,8 @@
 export * as FeedbackV2 from "./feedback"
 
 import { Feedback } from "@arforge-ai/schema/feedback"
-import { and, desc, eq, sql } from "drizzle-orm"
+import { createHash } from "node:crypto"
+import { and, desc, eq, lt, or, sql } from "drizzle-orm"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Database } from "./database/database"
 import { makeLocationNode } from "./effect/app-node"
@@ -52,8 +53,14 @@ export interface Interface {
     readonly rating: Rating
     readonly message: Message
     readonly sessionID?: SessionSchema.ID
+    readonly requestID?: ID
   }) => Effect.Effect<SubmitResult, InvalidMessageError | InvalidSessionError>
-  readonly list: (input?: { readonly limit?: number; readonly category?: Category }) => Effect.Effect<Page>
+  readonly list: (input?: {
+    readonly limit?: number
+    readonly category?: Category
+    readonly sessionID?: SessionSchema.ID
+    readonly before?: ID
+  }) => Effect.Effect<Page>
   readonly summary: () => Effect.Effect<Summary>
   readonly delete: (feedbackID: ID) => Effect.Effect<DeleteResult>
 }
@@ -63,7 +70,8 @@ export class Service extends Context.Service<Service, Interface>()("@arforge/v2/
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const db = (yield* Database.Service).db
+    const database = yield* Database.Service
+    const db = database.db
     const location = yield* Location.Service
     const learning = yield* LearningV2.Service
     const currentDirectory = canonicalPath(location.directory)
@@ -75,72 +83,112 @@ const layer = Layer.effect(
       if (!cleaned) return yield* new InvalidMessageError({ message: "Feedback must not be empty after redaction." })
       if (cleaned.length > 2_000)
         return yield* new InvalidMessageError({ message: "Feedback must contain at most 2,000 characters." })
-      if (input.sessionID) {
-        const session = yield* db
-          .select({ directory: SessionTable.directory })
-          .from(SessionTable)
-          .where(eq(SessionTable.id, input.sessionID))
-          .get()
-          .pipe(Effect.orDie)
-        if (!session || canonicalPath(session.directory) !== currentDirectory)
-          return yield* new InvalidSessionError({
-            sessionID: input.sessionID,
-            message: "Feedback session must exist in the selected workspace.",
-          })
-      }
-      const row = yield* db
-        .insert(FeedbackTable)
-        .values({
-          id: ID.create(),
-          category: input.category,
-          rating: input.rating,
-          message: Message.make(cleaned),
-          workspace_path: currentDirectory,
-          session_id: input.sessionID,
-        })
-        .returning()
-        .get()
-        .pipe(Effect.orDie)
-      if (input.rating !== 3) {
-        const outcome = yield* learning
-          .record({
-            sessionID: input.sessionID,
-            userInput: `Explicit ${input.category} feedback: ${cleaned}`,
-            intent: "product_feedback",
-            route: "feedback",
-            success: input.rating >= 4,
-            errorType: input.rating >= 4 ? "" : "explicit_feedback",
-            errorMessage: input.rating >= 4 ? "" : cleaned,
-            userFeedback: input.rating >= 4 ? "helpful" : "unhelpful",
-            tags: ["explicit-feedback", input.category, `rating-${input.rating}`],
-            importance: Math.max(1, Math.round(Math.abs(input.rating - 3) / 2)),
-          })
-          .pipe(Effect.catch(() => Effect.succeed(undefined)))
-        if (outcome)
-          yield* db
-            .update(FeedbackTable)
-            .set({ learning_outcome_id: outcome.id })
-            .where(eq(FeedbackTable.id, row.id))
-            .run()
+      const principal = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
+      const id = input.requestID
+        ? ID.make(
+            "fdb_" +
+              createHash("sha256")
+                .update(JSON.stringify([principal.tenantID, principal.userID, currentDirectory, input.requestID]))
+                .digest("hex"),
+          )
+        : ID.create()
+      return yield* database.transactionAsPrincipal(principal, (tx) =>
+        Effect.gen(function* () {
+          if (input.sessionID) {
+            const session = yield* tx
+              .select({ directory: SessionTable.directory })
+              .from(SessionTable)
+              .where(eq(SessionTable.id, input.sessionID))
+              .get()
+              .pipe(Effect.orDie)
+            if (!session || canonicalPath(session.directory) !== currentDirectory)
+              return yield* new InvalidSessionError({
+                sessionID: input.sessionID,
+                message: "Feedback session must exist in the selected workspace.",
+              })
+          }
+          const row = yield* tx
+            .insert(FeedbackTable)
+            .values({
+              id,
+              category: input.category,
+              rating: input.rating,
+              message: Message.make(cleaned),
+              workspace_path: currentDirectory,
+              session_id: input.sessionID,
+            })
+            .onConflictDoNothing({ target: FeedbackTable.id })
+            .returning()
+            .get()
             .pipe(Effect.orDie)
-      }
-      const stored = yield* db.select().from(FeedbackTable).where(eq(FeedbackTable.id, row.id)).get().pipe(Effect.orDie)
-      return SubmitResult.make({ schemaVersion: 1, storedLocally: true, feedback: toEntry(stored!) })
+          if (!row) {
+            const saved = yield* tx.select().from(FeedbackTable).where(eq(FeedbackTable.id, id)).get().pipe(Effect.orDie)
+            if (
+              !input.requestID ||
+              !saved ||
+              saved.workspace_path !== currentDirectory ||
+              (saved.session_id ?? undefined) !== input.sessionID ||
+              saved.category !== input.category ||
+              saved.rating !== input.rating ||
+              saved.message !== cleaned
+            )
+              return yield* new InvalidMessageError({ message: "This feedback request already belongs to a different submission." })
+            return SubmitResult.make({ schemaVersion: 1, storedLocally: true, feedback: toEntry(saved) })
+          }
+          if (input.rating !== 3) {
+            const outcome = yield* learning
+              .record({
+                sessionID: input.sessionID,
+                userInput: `Explicit ${input.category} feedback: ${cleaned}`,
+                intent: "product_feedback",
+                route: "feedback",
+                success: input.rating >= 4,
+                errorType: input.rating >= 4 ? "" : "explicit_feedback",
+                errorMessage: input.rating >= 4 ? "" : cleaned,
+                userFeedback: input.rating >= 4 ? "helpful" : "unhelpful",
+                tags: ["explicit-feedback", input.category, `rating-${input.rating}`],
+                importance: Math.max(1, Math.round(Math.abs(input.rating - 3) / 2)),
+              })
+              .pipe(Effect.catch(() => Effect.succeed(undefined)))
+            if (outcome)
+              yield* tx
+                .update(FeedbackTable)
+                .set({ learning_outcome_id: outcome.id })
+                .where(eq(FeedbackTable.id, row.id))
+                .run()
+                .pipe(Effect.orDie)
+          }
+          const stored = yield* tx.select().from(FeedbackTable).where(eq(FeedbackTable.id, row.id)).get().pipe(Effect.orDie)
+          return SubmitResult.make({ schemaVersion: 1, storedLocally: true, feedback: toEntry(stored!) })
+        }),
+      )
     })
 
     const list: Interface["list"] = Effect.fn("Feedback.list")(function* (input = {}) {
       const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 50)))
-      const scope = input.category
-        ? and(eq(FeedbackTable.workspace_path, currentDirectory), eq(FeedbackTable.category, input.category))
-        : eq(FeedbackTable.workspace_path, currentDirectory)
-      const rows = yield* db
-        .select()
-        .from(FeedbackTable)
-        .where(scope)
-        .orderBy(desc(FeedbackTable.time_created), desc(FeedbackTable.id))
-        .limit(limit)
-        .all()
-        .pipe(Effect.orDie)
+      const principal = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
+      const scope = and(
+        eq(FeedbackTable.workspace_path, currentDirectory),
+        input.category && eq(FeedbackTable.category, input.category),
+        input.sessionID && eq(FeedbackTable.session_id, input.sessionID),
+        input.sessionID && eq(FeedbackTable.tenant_id, principal.tenantID),
+        input.sessionID && eq(FeedbackTable.owner_user_id, principal.userID),
+      )
+      const before = input.before
+        ? yield* db.select({ id: FeedbackTable.id, created: FeedbackTable.time_created }).from(FeedbackTable)
+          .where(and(scope, eq(FeedbackTable.id, input.before))).get().pipe(Effect.orDie)
+        : undefined
+      const rows = input.before && !before
+        ? []
+        : yield* db.select().from(FeedbackTable)
+          .where(and(scope, before && or(
+            lt(FeedbackTable.time_created, before.created),
+            and(eq(FeedbackTable.time_created, before.created), lt(FeedbackTable.id, before.id)),
+          )))
+          .orderBy(desc(FeedbackTable.time_created), desc(FeedbackTable.id))
+          .limit(limit + 1).all().pipe(Effect.orDie)
+      const items = rows.slice(0, limit)
+      const nextBefore = rows.length > limit ? items.at(-1)?.id : undefined
       const total = yield* db
         .select({ value: sql<number>`count(*)` })
         .from(FeedbackTable)
@@ -151,8 +199,9 @@ const layer = Layer.effect(
         schemaVersion: 1,
         storedLocally: true,
         ...(input.category ? { category: input.category } : {}),
-        items: rows.map(toEntry),
-        count: rows.length,
+        items: items.map(toEntry),
+        count: items.length,
+        ...(nextBefore ? { nextBefore } : {}),
         // PostgreSQL returns count(*) as bigint text while SQLite returns a
         // number. Normalize at the storage boundary so the shared HTTP schema
         // remains dialect-independent.

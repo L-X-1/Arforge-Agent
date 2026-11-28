@@ -34,8 +34,10 @@ test("embedded client preserves task dependencies, claims, and revisions", async
         unresolvedBlockers: 1,
         status: "pending",
       })
-      expect(yield* arforge.tasks.get({ sessionID, taskID: design.id })).toMatchObject({
+      const connectedDesign = yield* arforge.tasks.get({ sessionID, taskID: design.id })
+      expect(connectedDesign).toMatchObject({
         blocks: [implementation.id],
+        revision: design.revision + 1,
       })
 
       const blocked = yield* Effect.flip(
@@ -51,9 +53,9 @@ test("embedded client preserves task dependencies, claims, and revisions", async
       const completed = yield* arforge.tasks.complete({
         sessionID,
         taskID: design.id,
-        expectedRevision: design.revision,
+        expectedRevision: connectedDesign.revision,
       })
-      expect(completed).toMatchObject({ status: "completed", revision: 2 })
+      expect(completed).toMatchObject({ status: "completed", revision: connectedDesign.revision + 1 })
       const claimed = yield* arforge.tasks.claim({
         sessionID,
         taskID: implementation.id,

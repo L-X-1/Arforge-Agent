@@ -13,7 +13,9 @@ import { Integration } from "@arforge-ai/core/integration"
 import { Location } from "@arforge-ai/core/location"
 import { Npm } from "@arforge-ai/core/npm"
 import { PluginV2 } from "@arforge-ai/core/plugin"
+import { PluginEvents } from "@arforge-ai/core/plugin/events"
 import { Reference } from "@arforge-ai/core/reference"
+import { SecretProvider } from "@arforge-ai/core/secret-provider"
 import { SkillV2 } from "@arforge-ai/core/skill"
 import { Effect, Layer } from "effect"
 import { tempLocationLayer } from "../fixture/location"
@@ -35,6 +37,7 @@ export const PluginTestLayer = AppNodeBuilder.build(
     Npm.node,
     Credential.node,
     EventV2.node,
+    PluginEvents.node,
     LayerNodePlatform.httpClient,
     PluginV2.node,
     AgentV2.node,
@@ -48,5 +51,9 @@ export const PluginTestLayer = AppNodeBuilder.build(
   [
     [Location.node, tempLocationLayer],
     [Npm.node, npmLayer],
+    [
+      SecretProvider.node,
+      Layer.succeed(SecretProvider.Service, SecretProvider.makeAes256Gcm(new Uint8Array(32).fill(17), "test-plugin")),
+    ],
   ],
 )

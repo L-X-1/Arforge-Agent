@@ -1,4 +1,7 @@
+import { dict as en } from "./en"
+
 export const dict = {
+  ...en,
   "command.category.suggested": "Foreslået",
   "command.category.view": "Vis",
   "command.category.project": "Projekt",
@@ -105,7 +108,6 @@ export const dict = {
   "dialog.provider.group.popular": "Populære",
   "dialog.provider.group.other": "Andre",
   "dialog.provider.tag.recommended": "Anbefalet",
-  "dialog.provider.arforge.note": "Udvalgte modeller inklusive Claude, GPT, Gemini og flere",
   "dialog.provider.arforge.tagline": "Pålidelige optimerede modeller",
   "dialog.provider.arforgeGo.tagline": "Billigt abonnement for alle",
   "dialog.provider.anthropic.note": "Direkte adgang til Claude-modeller, inklusive Pro og Max",
@@ -138,13 +140,6 @@ export const dict = {
   "provider.connect.apiKey.label": "{{provider}} API-nøgle",
   "provider.connect.apiKey.placeholder": "API-nøgle",
   "provider.connect.apiKey.required": "API-nøgle er påkrævet",
-  "provider.connect.arforgeZen.line1":
-    "Arforge Zen giver dig adgang til et udvalg af pålidelige optimerede modeller til kodningsagenter.",
-  "provider.connect.arforgeZen.line2":
-    "Med en enkelt API-nøgle får du adgang til modeller som Claude, GPT, Gemini, GLM og flere.",
-  "provider.connect.arforgeZen.visit.prefix": "Besøg ",
-  "provider.connect.arforgeZen.visit.link": "Unavailable",
-  "provider.connect.arforgeZen.visit.suffix": " for at hente din API-nøgle.",
   "provider.connect.oauth.code.visit.prefix": "Besøg ",
   "provider.connect.oauth.code.visit.link": "dette link",
   "provider.connect.oauth.code.visit.suffix":
@@ -317,6 +312,8 @@ export const dict = {
   "mcp.status.connected": "forbundet",
   "mcp.status.failed": "mislykkedes",
   "mcp.status.needs_auth": "kræver godkendelse",
+  "mcp.status.needs_client_registration": "klientregistrering nødvendig",
+  "mcp.status.needs_approval": "godkendelse nødvendig",
   "mcp.auth.clickToAuthenticate": "Klik for at godkende",
   "mcp.status.disabled": "deaktiveret",
 
@@ -607,8 +604,6 @@ export const dict = {
   "home.sessions.group.today": "I dag",
   "home.sessions.group.yesterday": "I går",
   "home.sessions.group.older": "Ældre",
-  "home.providerTip":
-    "Opret forbindelse til mere end 75 udbydere for at bruge andre modeller, herunder Claude, GPT, Gemini og flere",
 
   "session.tab.session": "Session",
   "session.tab.review": "Gennemgang",
@@ -1299,7 +1294,7 @@ export const dict = {
   "controlCenter.m174": "Gendan",
   "controlCenter.m175": "Vedvarende løbshistorie",
   "controlCenter.m176":
-    "Læs Python Core-transaktions-, sporings- og meddelelsesartefakter gennem den delte indtastede Server API. Rapporter er skrivebeskyttet og forbliver ejet af én persistenskilde.",
+    "Læs Arforge Core-transaktions-, sporings- og meddelelsesartefakter gennem den delte indtastede Server API. Rapporter er skrivebeskyttet og forbliver ejet af én persistenskilde.",
   "controlCenter.m177": "Grænse",
   "controlCenter.m178": "Opdater",
   "controlCenter.m179": "filer ·",
@@ -1353,6 +1348,44 @@ export const dict = {
   "controlCenter.m222": "Ukendt dyb-diagnostisk fejl",
   "controlCenter.m223": "Styret evolution",
   "controlCenter.m225": "Runtime Insight",
-  "controlCenter.m226": "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
-  "controlCenter.m224": "Gennemgå politikforslag baseret på læringsevidens, og styr kapabilitetsændringer med isoleret evaluering, menneskelig godkendelse, gradvis udrulning og tilbagerulning.",
+  "controlCenter.m226":
+    "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
+  "controlCenter.m224":
+    "Gennemgå politikforslag baseret på læringsevidens, og styr kapabilitetsændringer med isoleret evaluering, menneskelig godkendelse, gradvis udrulning og tilbagerulning.",
+  "controlCenter.m227": "Personal Workspace",
+  "controlCenter.m228": "Unified safe view of Project, Location, Session, Task, Run, and background jobs.",
+  "controlCenter.m229": "Security",
+  "controlCenter.m230": "Signature",
+  "controlCenter.m231": "Permissions",
+  "controlCenter.m232": "Egress",
+  "controlCenter.m233": "Secrets",
+  "controlCenter.m234": "Compatibility",
+  "controlCenter.m235": "Security findings",
+  "controlCenter.m236": "Plugin changes create a durable ControlRun and require fresh human approval.",
+  "controlCenter.m237": "Plugin candidate is blocked by the security contract.",
+  "controlCenter.m239": "Backupfil",
+  "controlCenter.m240": "SHA-256-verifikation",
+  "controlCenter.m241": "Kontrol af arkivkatalog",
+  "controlCenter.m242": "findes",
+  "controlCenter.m243": "mangler",
+  "controlCenter.m244": "ulæselig",
+  "controlCenter.m245": "verificeret",
+  "controlCenter.m246": "afvigelse",
+  "controlCenter.m247": "ikke verificeret",
+  "controlCenter.m248": "registreret",
+  "controlCenter.m249": "ikke registreret",
+  "controlCenter.m250": "Gendannelsesøvelse verificeret",
+  "controlCenter.m251": "Gendannelsesøvelse mislykkedes",
+  "controlCenter.m252": "Ingen gendannelsesøvelse endnu",
+  "controlCenter.m253": "Ikke knyttet til den aktuelle backup",
+  "controlCenter.m254": "Planlagte Windows-backupopgaver",
+  "controlCenter.m255": "Seneste kørsel",
+  "controlCenter.m256": "Exitkode",
+  "controlCenter.m257": "lykkedes",
+  "controlCenter.m258": "mislykkedes",
+  "controlCenter.m259": "kører",
+  "controlCenter.m260": "aldrig kørt",
+  "controlCenter.m261": "deaktiveret",
+  "controlCenter.m262": "Ukendt status for planlagt opgave",
+  "controlCenter.m263": "Historisk rapport om gendannelsesøvelse (aktuelt arkiv ikke verificeret)",
 }

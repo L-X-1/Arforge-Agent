@@ -4,13 +4,17 @@ import { createPromptSubmissionState } from "@/components/prompt-input/submissio
 
 describe("prompt submission state", () => {
   test("keeps failed submission restoration with the prompt where it started", () => {
-    const target = createPromptState()
+    const target = createPromptState({ prompt: "prompt-A" })
+    target.context.add({ type: "file", path: "src/index.ts" })
     const submission = createPromptSubmissionState({
       target,
-      prompt: [{ type: "text", content: "prompt-A", start: 0, end: 8 }],
-      context: [{ key: "file:src/index.ts:undefined:undefined", type: "file", path: "src/index.ts" }],
+      prompt: target.current(),
+      context: target.context.items(),
     })
 
+    expect(submission.restore()).toBeUndefined()
+    expect(submission.clear()).toBe(true)
+    expect(target.dirty()).toBe(false)
     expect(submission.restore()).toEqual({
       target,
       prompt: [{ type: "text", content: "prompt-A", start: 0, end: 8 }],
@@ -19,15 +23,17 @@ describe("prompt submission state", () => {
   })
 
   test("moves first-submit restoration and context to the promoted session", () => {
-    const draft = createPromptState()
+    const draft = createPromptState({ prompt: "first prompt" })
+    draft.context.add({ type: "file", path: "src/index.ts" })
     const session = createPromptState()
     const submission = createPromptSubmissionState({
       target: draft,
-      prompt: [{ type: "text", content: "first prompt", start: 0, end: 12 }],
-      context: [{ key: "file:src/index.ts:undefined:undefined", type: "file", path: "src/index.ts" }],
+      prompt: draft.current(),
+      context: draft.context.items(),
     })
 
     submission.retarget(session)
+    expect(submission.clear()).toBe(true)
 
     expect(submission.restore()).toEqual({
       target: session,

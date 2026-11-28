@@ -14,6 +14,13 @@ export const ID = Schema.String.check(Schema.isStartsWith("tsk_")).pipe(
 )
 export type ID = typeof ID.Type
 
+export const MaximumPerSession = 512
+export const ConfirmedClearTargets = Schema.Array(Schema.Struct({ id: ID, revision: PositiveInt })).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MaximumPerSession),
+)
+export type ConfirmedClearTargets = typeof ConfirmedClearTargets.Type
+
 export const Title = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(240)).annotate({
   identifier: "TaskGraphTitle",
 })
@@ -47,6 +54,26 @@ export const Status = Schema.Literals(["pending", "in_progress", "completed", "c
   identifier: "TaskGraphStatus",
 })
 export type Status = typeof Status.Type
+
+/** Cancelled prerequisites in the dependency chains of active tasks. */
+export function retainedCancelledPrerequisites<TaskID extends string>(tasks: ReadonlyArray<{
+  readonly id: TaskID
+  readonly status: Status
+  readonly blockedBy: ReadonlyArray<TaskID>
+}>): ReadonlySet<TaskID> {
+  const byID = new Map(tasks.map((task) => [task.id, task]))
+  const pending = tasks
+    .filter((task) => task.status === "pending" || task.status === "in_progress")
+    .flatMap((task) => task.blockedBy)
+  const retained = new Set<TaskID>()
+  for (const id of pending) {
+    const task = byID.get(id)
+    if (task?.status !== "cancelled" || retained.has(id)) continue
+    retained.add(id)
+    pending.push(...task.blockedBy)
+  }
+  return retained
+}
 
 export const Info = Schema.Struct({
   id: ID,

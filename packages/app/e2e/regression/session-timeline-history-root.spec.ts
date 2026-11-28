@@ -149,31 +149,35 @@ for (const scenario of scenarios) {
       requestAnimationFrame(() => setTimeout(sample, 0))
     })
 
-    await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
-    await transport.waitForConnection()
-    await expectSessionTitle(page, title)
-    await expect(page.locator(`[data-timeline-part-id="${lastPartID}"]`)).toBeVisible()
-    await expect(page.locator(`[data-timeline-part-id="${userPartID}"]`)).toBeVisible()
-    await expect.poll(() => requests.filter((request) => request.phase === "start").length).toBe(2)
-    expect(requests.filter((request) => request.phase === "end")).toHaveLength(1)
-    expect(sequence.slice(0, 4)).toEqual([
-      "messages:start:latest",
-      "messages:end:latest",
-      `message:${userID}`,
-      `messages:start:${messages.at(-initialPageSize)!.info.id}`,
-    ])
-    await expect(page.locator('[data-timeline-part-id^="prt_history_root_"]')).toHaveCount(initialPageSize)
-    await page.evaluate(() => {
-      ;(
-        window as Window & {
-          __historyRootProbe?: { arm(): void }
-        }
-      ).__historyRootProbe!.arm()
-    })
-    await waitForProbeSamples(page, 0)
-    expect(await visibleContentHidden(page)).toBe(false)
-    const beforeHistory = await probeSamples(page)
-    history.resolve()
+    let beforeHistory: number
+    try {
+      await page.goto(`/${base64Encode(directory)}/session/${sessionID}`)
+      await transport.waitForConnection()
+      await expectSessionTitle(page, title)
+      await expect(page.locator(`[data-timeline-part-id="${lastPartID}"]`)).toBeVisible()
+      await expect(page.locator(`[data-timeline-part-id="${userPartID}"]`)).toBeVisible()
+      await expect.poll(() => requests.filter((request) => request.phase === "start").length).toBe(2)
+      expect(requests.filter((request) => request.phase === "end")).toHaveLength(1)
+      expect(sequence.slice(0, 4)).toEqual([
+        "messages:start:latest",
+        "messages:end:latest",
+        `message:${userID}`,
+        `messages:start:${messages.at(-initialPageSize)!.info.id}`,
+      ])
+      await expect(page.locator('[data-timeline-part-id^="prt_history_root_"]')).toHaveCount(initialPageSize)
+      await page.evaluate(() => {
+        ;(
+          window as Window & {
+            __historyRootProbe?: { arm(): void }
+          }
+        ).__historyRootProbe!.arm()
+      })
+      await waitForProbeSamples(page, 0)
+      expect(await visibleContentHidden(page)).toBe(false)
+      beforeHistory = await probeSamples(page)
+    } finally {
+      history.resolve()
+    }
     await expect(page.locator('[data-timeline-part-id^="prt_history_root_"]')).toHaveCount(assistants.length)
     await expect.poll(() => requests.filter((request) => request.phase === "end").length).toBe(2)
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible()

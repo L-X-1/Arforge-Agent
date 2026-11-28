@@ -3,7 +3,7 @@ import { SessionInput } from "@arforge-ai/schema/session-input"
 import { PromptInput } from "@arforge-ai/schema/prompt-input"
 import { Session } from "@arforge-ai/schema/session"
 import { Project } from "@arforge-ai/schema/project"
-import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath, statics } from "@arforge-ai/schema/schema"
+import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath, optional, statics } from "@arforge-ai/schema/schema"
 import { Workspace } from "@arforge-ai/schema/workspace"
 import { Context, Effect, Encoding, Result, Schema, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
@@ -175,9 +175,47 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         ),
     )
     .add(
+      HttpApiEndpoint.post("session.fork", "/api/session/:sessionID/fork", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          messageID: optional(SessionMessage.ID),
+          branchID: optional(Session.ID),
+        }),
+        success: Schema.Struct({ data: Session.Info }),
+        error: [SessionNotFoundError, MessageNotFoundError, ConflictError, UnknownError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.fork",
+            summary: "Fork a conversation",
+            description: "Copy the conversation into a new session. If a message is specified, copy only the messages preceding it.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.rename", "/api/session/:sessionID/rename", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ title: Schema.String, expectedTitle: optional(Schema.String) }),
+        success: HttpApiSchema.NoContent,
+        error: [InvalidRequestError, SessionNotFoundError, ConflictError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.rename",
+            summary: "Rename session",
+            description: "Commit a manual title without changing other session metadata.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.put("session.tagsUpdate", "/api/session/:sessionID/tags", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({ tags: SessionOrganization.Tags }),
+        payload: Schema.Struct({
+          tags: SessionOrganization.Tags,
+          expectedTags: SessionOrganization.Tags.pipe(Schema.optional),
+        }),
         success: Schema.Struct({ data: SessionOrganization.Tags }),
         error: [ConflictError, InvalidRequestError, SessionNotFoundError],
       })
@@ -222,9 +260,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.post("session.rewindPreview", "/api/session/:sessionID/rewind/preview", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({ checkpointID: SessionOrganization.CheckpointID }),
+        payload: SessionOrganization.RewindTarget,
         success: Schema.Struct({ data: SessionOrganization.RewindPreview }),
-        error: [CheckpointNotFoundError, SessionNotFoundError],
+        error: [CheckpointNotFoundError, MessageNotFoundError, ConflictError, SessionNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -238,12 +276,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
     .add(
       HttpApiEndpoint.post("session.rewindApply", "/api/session/:sessionID/rewind/apply", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({
-          checkpointID: SessionOrganization.CheckpointID,
-          expectedLastSequence: NonNegativeInt,
-        }),
+        payload: SessionOrganization.RewindApplyInput,
         success: Schema.Struct({ data: SessionOrganization.RewindResult }),
-        error: [CheckpointNotFoundError, ConflictError, SessionNotFoundError],
+        error: [CheckpointNotFoundError, MessageNotFoundError, ConflictError, SessionNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -254,6 +289,30 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
               "Archive messages after a checkpoint using a concurrency token. Files, commands, Git, and external effects are unchanged.",
           }),
         ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.rewindReceipt", "/api/session/:sessionID/rewind/receipt/:requestID", {
+        params: { sessionID: Session.ID, requestID: SessionMessage.ID },
+        success: Schema.Struct({ data: Schema.NullOr(SessionOrganization.RewindResult) }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.session.rewind.receipt",
+          summary: "Read the receipt of a committed conversation rewind",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.get("session.rewindLatest", "/api/session/:sessionID/rewind/latest", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.NullOr(SessionOrganization.RewindCursor) }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.session.rewind.latest",
+          summary: "Read the latest conversation rewind cursor",
+        })),
     )
     .add(
       HttpApiEndpoint.post("session.switchAgent", "/api/session/:sessionID/agent", {
@@ -295,23 +354,58 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           prompt: PromptInput.Prompt,
           delivery: SessionInput.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
+          afterRewind: optional(SessionOrganization.AfterRewind),
         }),
         success: Schema.Struct({ data: SessionInput.Admitted }),
-        error: [ConflictError, SessionNotFoundError],
+        error: [ConflictError, InvalidRequestError, ServiceUnavailableError, SessionNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.prompt",
             summary: "Send message",
-            description: "Durably admit one session input and schedule agent-loop execution unless resume is false.",
+            description: "Validate the selected model for fresh execution, then durably admit the input and schedule the agent loop unless resume is false.",
           }),
         ),
     )
     .add(
+      HttpApiEndpoint.post("session.shell", "/api/session/:sessionID/shell", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          id: SessionMessage.ID.pipe(Schema.optional),
+          command: Schema.String,
+          agent: Schema.String.pipe(Schema.optional),
+          model: Model.Ref.pipe(Schema.optional),
+        }),
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, InvalidRequestError, SessionNotFoundError, ServiceUnavailableError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.shell", summary: "Run direct Shell", description: "Run a source-bound direct Shell command through the session execution owner and its permission gateway." })),
+    )
+    .add(
+      HttpApiEndpoint.post("session.command", "/api/session/:sessionID/command", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          id: SessionMessage.ID.pipe(Schema.optional),
+          command: Schema.String,
+          arguments: Schema.String.pipe(Schema.optional),
+          agent: Schema.String.pipe(Schema.optional),
+          model: Model.Ref.pipe(Schema.optional),
+          files: Schema.Array(PromptInput.FileAttachment).pipe(Schema.optional),
+          delivery: SessionInput.Delivery.pipe(Schema.optional),
+          resume: Schema.Boolean.pipe(Schema.optional),
+        }),
+        success: Schema.Struct({ data: SessionInput.Admitted }),
+        error: [ConflictError, InvalidRequestError, SessionNotFoundError, ServiceUnavailableError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.command", summary: "Send named command", description: "Resolve a named command before canonical durable admission; execution shares the existing session runner." })),
+    )
+    .add(
       HttpApiEndpoint.get("session.promptQueueList", "/api/session/:sessionID/prompt/queue", {
         params: { sessionID: Session.ID },
-        success: Schema.Struct({ data: Schema.Array(SessionInput.Admitted) }),
+        success: Schema.Struct({ data: Schema.Array(SessionInput.Queued) }),
         error: SessionNotFoundError,
       })
         .middleware(sessionLocationMiddleware)
@@ -328,24 +422,43 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },
         payload: Schema.Struct({
           expectedAdmittedSeq: NonNegativeInt,
+          expectedEditRevision: SessionInput.EditRevision.pipe(optional),
+          editRequestID: SessionInput.EditRequestID.pipe(optional),
+          expectedModel: Model.Ref.pipe(optional),
           prompt: PromptInput.Prompt,
         }),
-        success: Schema.Struct({ data: SessionInput.Admitted }),
-        error: [ConflictError, MessageNotFoundError, SessionNotFoundError],
+        success: Schema.Struct({ data: SessionInput.Queued }),
+        error: [ConflictError, InvalidRequestError, ServiceUnavailableError, MessageNotFoundError, SessionNotFoundError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.promptQueueUpdate",
             summary: "Update queued prompt",
-            description: "Replace one unpromoted queue entry without changing its FIFO position.",
+            description: "Replace one unpromoted queue entry without changing its FIFO position. An expected edit revision guards the saved content. An expected model guards the saved model route.",
           }),
         ),
     )
     .add(
+      HttpApiEndpoint.get("session.promptQueueUpdateReceipt", "/api/session/:sessionID/prompt/queue/:messageID/edit-receipt", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        query: {
+          expectedAdmittedSeq: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt)),
+          editRequestID: SessionInput.EditRequestID,
+        },
+        success: Schema.Struct({ data: Schema.Boolean }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.session.promptQueueUpdateReceipt",
+          summary: "Check whether the specific queue edit was saved",
+        })),
+    )
+    .add(
       HttpApiEndpoint.delete("session.promptQueueRemove", "/api/session/:sessionID/prompt/queue/:messageID", {
         params: { sessionID: Session.ID, messageID: SessionMessage.ID },
-        payload: Schema.Struct({ expectedAdmittedSeq: NonNegativeInt }),
+        payload: Schema.Struct({ expectedAdmittedSeq: NonNegativeInt, expectedEditRevision: SessionInput.EditRevision.pipe(optional) }),
         success: HttpApiSchema.NoContent,
         error: [ConflictError, MessageNotFoundError, SessionNotFoundError],
       })
@@ -354,22 +467,68 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
           OpenApi.annotations({
             identifier: "v2.session.promptQueueRemove",
             summary: "Remove queued prompt",
-            description: "Remove one unpromoted durable queue entry.",
+            description: "Remove one unpromoted durable queue entry. An expected edit revision guards the reviewed content.",
           }),
         ),
     )
     .add(
+      HttpApiEndpoint.get("session.promptQueueRemoveReceipt", "/api/session/:sessionID/prompt/queue/:messageID/removal", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        query: { expectedAdmittedSeq: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt)), expectedEditRevision: SessionInput.EditRevision },
+        success: Schema.Struct({ data: Schema.Boolean }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.session.promptQueueRemoveReceipt",
+          summary: "Check whether the reviewed queued prompt was removed",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.post("session.promptQueueSteer", "/api/session/:sessionID/prompt/queue/:messageID/steer", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        payload: Schema.Struct({ expectedAdmittedSeq: NonNegativeInt, expectedEditRevision: SessionInput.EditRevision.pipe(optional) }),
+        success: Schema.Struct({ data: SessionInput.Admitted }),
+        error: [ConflictError, MessageNotFoundError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.session.promptQueueSteer",
+          summary: "Steer a queued prompt",
+          description: "Move one unpromoted durable queue entry to the next steer boundary without interrupting execution. An expected edit revision guards the reviewed content.",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.get("session.promptQueueSteerReceipt", "/api/session/:sessionID/prompt/queue/:messageID/steer", {
+        params: { sessionID: Session.ID, messageID: SessionMessage.ID },
+        query: { expectedAdmittedSeq: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt)), expectedEditRevision: SessionInput.EditRevision },
+        success: Schema.Struct({ data: Schema.Boolean }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.session.promptQueueSteerReceipt",
+          summary: "Check whether the reviewed queued prompt was accepted for steering",
+        })),
+    )
+    .add(
       HttpApiEndpoint.post("session.compact", "/api/session/:sessionID/compact", {
         params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          model: Model.Ref.pipe(Schema.optional),
+          requestID: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{1,64}$/i)).pipe(Schema.optional),
+          expectedContext: Schema.String.pipe(Schema.optional),
+          expectedDirectory: AbsolutePath.pipe(Schema.optional),
+        }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, ServiceUnavailableError],
+        error: [ConflictError, InvalidRequestError, SessionNotFoundError, ServiceUnavailableError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.compact",
             summary: "Compact session",
-            description: "Compact a session conversation.",
+            description: "Compact a session conversation through its transaction/checkpoint owner. Returns empty 204 only after committed settlement; an expectedContext projection rejects a stale preview before provider work.",
           }),
         ),
     )
@@ -393,14 +552,15 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ messageID: SessionMessage.ID, files: Schema.Boolean.pipe(Schema.optional) }),
         success: Schema.Struct({ data: Revert.State }),
-        error: [MessageNotFoundError, SessionNotFoundError, UnknownError],
+        error: [MessageNotFoundError, SessionNotFoundError, ServiceUnavailableError, UnknownError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "v2.session.revert.stage",
             summary: "Stage session revert",
-            description: "Stage or move a reversible session boundary and optionally apply its file changes.",
+            description:
+              "Disabled until session restore executes through the sealed control-plane worker; no file changes are applied.",
           }),
         ),
     )
@@ -408,20 +568,31 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S>(sessionLo
       HttpApiEndpoint.post("session.revert.clear", "/api/session/:sessionID/revert/clear", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, UnknownError],
+        error: [SessionNotFoundError, ServiceUnavailableError, UnknownError],
       })
         .middleware(sessionLocationMiddleware)
-        .annotateMerge(OpenApi.annotations({ identifier: "v2.session.revert.clear", summary: "Clear staged revert" })),
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "v2.session.revert.clear",
+            summary: "Clear staged revert",
+            description:
+              "Disabled until session restore executes through the sealed control-plane worker; no file changes are applied.",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.post("session.revert.commit", "/api/session/:sessionID/revert/commit", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, ServiceUnavailableError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
-          OpenApi.annotations({ identifier: "v2.session.revert.commit", summary: "Commit staged revert" }),
+          OpenApi.annotations({
+            identifier: "v2.session.revert.commit",
+            summary: "Commit staged revert",
+            description: "Disabled until session restore executes through the sealed control-plane worker.",
+          }),
         ),
     )
     .add(

@@ -20,6 +20,7 @@ import { Workspace } from "@arforge-ai/schema/workspace"
 import { Api } from "@arforge-ai/server/api"
 import { compile, emitPromise } from "@arforge-ai/httpapi-codegen"
 import { ClientApi, endpointNames, groupNames, omitEndpoints } from "../src/contract"
+import { operationIndex } from "../src/generated/operation-index"
 
 test("Core and Server reuse the authoritative Schema and Protocol values", () => {
   expect(AgentV2.ID).toBe(Agent.ID)
@@ -42,7 +43,13 @@ test("client and Server contracts generate identically", () => {
   const client = compile(ClientApi, { groupNames, endpointNames, omitEndpoints })
 
   expect(emitPromise(client)).toEqual(emitPromise(server))
-})
+  const expected = Object.fromEntries(server.groups.flatMap(({ endpoints }) => endpoints.map(({ endpoint, operation }) => [
+    `${operation.group}.${operation.name}`,
+    { method: endpoint.method, path: endpoint.path.replace(/:([a-zA-Z0-9_]+)/g, "{$1}") },
+  ])))
+  expect(operationIndex).toEqual(expected)
+  // Full API compilation is a parity check, not a five-second latency benchmark.
+}, 15_000)
 
 test("shared DTO schemas construct and decode plain objects", () => {
   const made = Prompt.make({ text: "hello" })

@@ -14,15 +14,15 @@ import {
   useCommand,
   useWslServers,
 } from "@arforge-ai/app"
-import type { AsyncStorage } from "@solid-primitives/storage"
 import { createMemoryHistory, MemoryRouter, type BaseRouterProps } from "@solidjs/router"
 import { createEffect, createMemo, createResource, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { render } from "solid-js/web"
 import pkg from "../../package.json"
 import { initI18n, t } from "./i18n"
 import { initializationData, initializationReady } from "./initialization"
+import { LoadingSplash } from "./loading-splash"
 import { DesktopFirstLaunchOnboarding } from "./onboarding"
-import { createStorageMutationQueue } from "./storage-queue"
+import { createDesktopStorage } from "./storage-queue"
 import { resetZoom, setPinchZoomEnabled, webviewZoom, zoomIn, zoomOut } from "./webview-zoom"
 import { availableStartupServer, readyWslConnections } from "./wsl/connections"
 import "./styles.css"
@@ -81,10 +81,12 @@ function getLastActiveUrl(windowID: string) {
 }
 
 function setLastActiveUrl(windowID: string, value: string) {
-  if (typeof localStorage !== "object") return
+  if (typeof localStorage !== "object") return false
   try {
     localStorage.setItem(windowLastActiveUrlKey(windowID), value)
+    return true
   } catch {}
+  return false
 }
 
 function DesktopMemoryRouter(props: BaseRouterProps & { windowID: string }) {
@@ -97,6 +99,7 @@ function DesktopMemoryRouter(props: BaseRouterProps & { windowID: string }) {
 
 const createPlatform = (windowState: DesktopWindowState): Platform => {
   const attachmentPaths = new WeakMap<File, string>()
+  const tryOpenLink = (url: string) => window.api.openLink(url).catch(() => false)
   const os = (() => {
     const ua = navigator.userAgent
     if (ua.includes("Mac")) return "macos"
@@ -121,32 +124,22 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     return window.api.runDesktopMenuAction(action)
   }
 
-  const storage = (() => {
-    const cache = new Map<string, AsyncStorage>()
-
-    const createStorage = (name: string) => {
-      const mutate = createStorageMutationQueue()
-      const api: AsyncStorage = {
-        getItem: (key: string) => window.api.storeGet(name, key),
-        setItem: (key: string, value: string) => mutate(() => window.api.storeSet(name, key, value)),
-        removeItem: (key: string) => mutate(() => window.api.storeDelete(name, key)),
-        clear: () => mutate(() => window.api.storeClear(name)),
-        key: async (index: number) => (await window.api.storeKeys(name))[index],
-        getLength: () => window.api.storeLength(name),
-        get length() {
-          return api.getLength()
-        },
-      }
-      return api
+  const { storage, flushStorage } = (() => {
+    const cache = new Map<string, ReturnType<typeof createDesktopStorage>>()
+    const flushStorage = async () => {
+      await Promise.all([...cache.values()].map((store) => store.flush()))
     }
+    const stop = window.api.onPrepareClose(flushStorage)
+    window.addEventListener("unload", stop, { once: true })
 
-    return (name = "default.dat") => {
+    const storage = (name = "default.dat") => {
       const cached = cache.get(name)
       if (cached) return cached
-      const api = createStorage(name)
+      const api = createDesktopStorage(name, window.api)
       cache.set(name, api)
       return api
     }
+    return { storage, flushStorage }
   })()
 
   const wslServersApi = os === "windows" ? window.api.wslServers : undefined
@@ -195,12 +188,14 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     },
 
     openLink(url: string) {
-      window.api.openLink(url)
+      void tryOpenLink(url)
     },
+    tryOpenLink,
     async openPath(path: string, app?: string) {
-      if (os === "windows") {
-        const resolvedApp = app ? await window.api.resolveAppPath(app).catch(() => null) : null
-        return window.api.openPath(path, resolvedApp ?? undefined)
+      if (os === "windows" && app) {
+        const resolvedApp = await window.api.resolveAppPath(app)
+        if (!resolvedApp) throw new Error(t("desktop.openApp.notFound", { app }))
+        return window.api.openPath(path, resolvedApp)
       }
       return window.api.openPath(path, app)
     },
@@ -224,9 +219,15 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
 
     recordFatalRendererError: (error) => window.api.recordFatalRendererError(error),
 
-    restart: async () => {
-      await window.api.killSidecar().catch(() => undefined)
-      window.api.relaunch()
+    restart: async () => window.api.relaunch(),
+    reloadView: async (prepare) => {
+      const id = windowState.id
+      if (!id) throw new Error("The window is not ready to reload")
+      await flushStorage()
+      const route = prepare()
+      if (!route) return
+      if (!setLastActiveUrl(id, route)) throw new Error("Could not save the window route before reloading")
+      window.location.reload()
     },
 
     notify: async (title, description, href) => {
@@ -260,6 +261,7 @@ const createPlatform = (windowState: DesktopWindowState): Platform => {
     },
 
     wslServers: wslServersApi,
+    browserWorkbench: window.api.browserWorkbench,
 
     getDisplayBackend: async () => {
       return window.api.getDisplayBackend().catch(() => null)
@@ -300,10 +302,6 @@ window.api.onMenuCommand((id) => {
 })
 listenForDeepLinks()
 
-function LoadingSplash() {
-  return <div class="h-dvh w-screen bg-background-base" aria-label="Arforge 正在启动" />
-}
-
 function DesktopRoot(props: { windowState: DesktopWindowState }) {
   const platform = createPlatform(props.windowState)
   const loadLocale = async () => {
@@ -320,7 +318,7 @@ function DesktopRoot(props: { windowState: DesktopWindowState }) {
 
   const [windowCount] = createResource(() => window.api.getWindowCount())
 
-  // Fetch sidecar credentials (available immediately, before health check)
+  // The existing splash remains visible until actual backend health succeeds.
   const [sidecar] = createResource(() => window.api.awaitInitialization())
 
   const [defaultServer] = createResource(() => platform.getDefaultServer?.())

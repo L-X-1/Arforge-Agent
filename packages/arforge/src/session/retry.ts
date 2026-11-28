@@ -109,17 +109,6 @@ export function retryable(error: Err, _provider: string): Retryable | undefined 
   return undefined
 }
 
-function str(value: unknown) {
-  if (value === undefined || value === null) return ""
-  return String(value)
-}
-
-function num(value: unknown) {
-  const parsed = Number.parseFloat(str(value))
-  if (Number.isNaN(parsed)) return undefined
-  return parsed
-}
-
 function parseJSON(value: unknown) {
   return iife(() => {
     try {

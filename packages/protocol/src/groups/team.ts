@@ -15,6 +15,21 @@ import {
 
 const root = "/api/session/:sessionID/team"
 const params = { sessionID: Session.ID }
+const teamParams = { ...params, teamID: Team.ID }
+const memberParams = { ...params, memberName: Team.CollaboratorName }
+const teamMemberParams = { ...teamParams, memberName: Team.CollaboratorName }
+const memberAddPayload = Schema.Struct({
+  memberName: Team.CollaboratorName,
+  agentID: Agent.ID,
+})
+const shutdownFields = { reason: Team.ShutdownReason.pipe(Schema.optional) }
+const revisionFields = { expectedRevision: PositiveInt }
+const messagePayload = Schema.Struct({
+  recipient: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(32)),
+  message: Team.MessageText,
+  summary: Team.Summary.pipe(Schema.optional),
+  kind: Schema.Literals(["info", "request", "result", "alert"]).pipe(Schema.optional),
+})
 const mutationErrors = [
   ConflictError,
   ForbiddenError,
@@ -59,10 +74,7 @@ export const makeTeamGroup = <I extends HttpApiMiddleware.AnyId, S>(
     .add(
       HttpApiEndpoint.post("team.memberAdd", `${root}/member`, {
         params,
-        payload: Schema.Struct({
-          memberName: Team.CollaboratorName,
-          agentID: Agent.ID,
-        }),
+        payload: memberAddPayload,
         success: Schema.Struct({ data: Team.Member }),
         error: mutationErrors,
       })
@@ -77,7 +89,7 @@ export const makeTeamGroup = <I extends HttpApiMiddleware.AnyId, S>(
     )
     .add(
       HttpApiEndpoint.delete("team.memberRemove", `${root}/member/:memberName`, {
-        params: { ...params, memberName: Team.CollaboratorName },
+        params: memberParams,
         success: Schema.Struct({ data: Team.Member }),
         error: mutationErrors,
       })
@@ -93,12 +105,7 @@ export const makeTeamGroup = <I extends HttpApiMiddleware.AnyId, S>(
     .add(
       HttpApiEndpoint.post("team.messageSend", `${root}/message`, {
         params,
-        payload: Schema.Struct({
-          recipient: Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(32)),
-          message: Team.MessageText,
-          summary: Team.Summary.pipe(Schema.optional),
-          kind: Schema.Literals(["info", "request", "result", "alert"]).pipe(Schema.optional),
-        }),
+        payload: messagePayload,
         success: Schema.Struct({ data: Team.Message }),
         error: mutationErrors,
       })
@@ -132,8 +139,8 @@ export const makeTeamGroup = <I extends HttpApiMiddleware.AnyId, S>(
     )
     .add(
       HttpApiEndpoint.post("team.shutdownRequest", `${root}/member/:memberName/shutdown`, {
-        params: { ...params, memberName: Team.CollaboratorName },
-        payload: Schema.Struct({ reason: Team.ShutdownReason.pipe(Schema.optional) }),
+        params: memberParams,
+        payload: Schema.Struct(shutdownFields),
         success: Schema.Struct({ data: Team.Shutdown }),
         error: mutationErrors,
       })
@@ -160,6 +167,73 @@ export const makeTeamGroup = <I extends HttpApiMiddleware.AnyId, S>(
             description: "Atomically delete the team, mailbox, and shutdown metadata after all collaborators stopped.",
           }),
         ),
+    )
+    .add(
+      HttpApiEndpoint.delete("team.deleteExact", `${root}/:teamID`, {
+        params: teamParams,
+        payload: Schema.Struct(revisionFields),
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, ForbiddenError, SessionNotFoundError, TeamNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.team.deleteExact",
+          summary: "Delete the confirmed team revision",
+          description: "Atomically delete the specified team and mailbox if the confirmed revision is still current and all collaborators stopped.",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.post("team.messageSendExact", `${root}/:teamID/message`, {
+        params: teamParams,
+        payload: messagePayload,
+        success: Schema.Struct({ data: Team.Message }),
+        error: mutationErrors,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.team.messageSendExact",
+          summary: "Send a message to the selected team",
+          description: "Reject the send if the session now owns a different team.",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.post("team.memberAddExact", `${root}/:teamID/member`, {
+        params: teamParams,
+        payload: memberAddPayload,
+        success: Schema.Struct({ data: Team.Member }),
+        error: mutationErrors,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.team.memberAddExact",
+          summary: "Add a member to the selected team",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.post("team.shutdownRequestExact", `${root}/:teamID/member/:memberName/shutdown`, {
+        params: teamMemberParams,
+        payload: Schema.Struct({ ...shutdownFields, ...revisionFields }),
+        success: Schema.Struct({ data: Team.Shutdown }),
+        error: mutationErrors,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.team.shutdownRequestExact",
+          summary: "Request shutdown for the confirmed team revision",
+        })),
+    )
+    .add(
+      HttpApiEndpoint.delete("team.memberRemoveExact", `${root}/:teamID/member/:memberName`, {
+        params: teamMemberParams,
+        payload: Schema.Struct(revisionFields),
+        success: Schema.Struct({ data: Team.Member }),
+        error: mutationErrors,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(OpenApi.annotations({
+          identifier: "v2.team.memberRemoveExact",
+          summary: "Remove a stopped member from the confirmed team revision",
+        })),
     )
     .annotateMerge(
       OpenApi.annotations({

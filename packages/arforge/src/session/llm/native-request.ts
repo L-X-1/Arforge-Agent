@@ -16,6 +16,8 @@ import { isRecord } from "@/util/record"
 type ToolInput = {
   readonly description?: string
   readonly inputSchema?: unknown
+  /** Optional result schema retained for exact cross-runtime request identity. */
+  readonly outputSchema?: unknown
 }
 
 export type RequestInput = {
@@ -30,6 +32,7 @@ export type RequestInput = {
   readonly topP?: number
   readonly topK?: number
   readonly maxOutputTokens?: number
+  readonly codexOAuth?: boolean
   readonly providerOptions?: LLMRequest["providerOptions"]
   readonly headers?: Record<string, string>
 }
@@ -129,6 +132,7 @@ const tools = (input: Record<string, ToolInput> | undefined): ToolDefinition[] =
       name,
       description: item.description ?? "",
       inputSchema: schema(item.inputSchema),
+      ...(item.outputSchema === undefined ? {} : { outputSchema: schema(item.outputSchema) }),
     }),
   )
 
@@ -162,7 +166,14 @@ export const model = (input: Provider.Model | RequestInput, headers?: Record<str
       output: model.limit.output,
     },
   }
-  if (model.api.npm === "@ai-sdk/openai") return OpenAI.configure(options).responses(model.api.id)
+  if (model.api.npm === "@ai-sdk/openai") {
+    // Codex OAuth omits the model's default output limit. A supplied cap
+    // still uses the normal budget path, including the model ceiling.
+    const omitOutput = "model" in input && input.codexOAuth && input.maxOutputTokens === undefined
+    return OpenAI.configure(omitOutput ? { ...options, limits: { context: model.limit.context } } : options).responses(
+      model.api.id,
+    )
+  }
   if (model.api.npm === "@ai-sdk/azure")
     return Azure.configure({ ...options, baseURL: requireBaseURL(model, url) }).responses(model.api.id)
   if (model.api.npm === "@ai-sdk/anthropic") return Anthropic.configure(options).model(model.api.id)

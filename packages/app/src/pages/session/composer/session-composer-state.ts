@@ -9,6 +9,11 @@ import { usePermission } from "@/context/permission"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { sessionPermissionRequest, sessionQuestionRequest } from "./session-request-tree"
+import { isPermissionRequestGone, permissionVerificationCopy, readPermissionRequestState } from "./permission-reply-error"
+import { isTransientBootstrapReadError } from "@/context/global-sync/bootstrap-read"
+import { ScopedKey } from "@/utils/server-scope"
+import { publicErrorMessage } from "@/utils/public-error"
+import { managementErrorText } from "@/components/settings-v2/management-state"
 
 export const todoState = (input: {
   count: number
@@ -24,6 +29,13 @@ export const todoState = (input: {
 export const todoDockAtBoundary = (state: ReturnType<typeof todoState>) => state === "open"
 
 const idle = { type: "idle" as const }
+
+type PermissionDecision = "once" | "always" | "reject"
+type PermissionFeedback = { key: string; message: string } & (
+  | { retry: "verify" }
+  | { retry: "decide"; response: PermissionDecision }
+  | { retry?: undefined }
+)
 
 export function createSessionComposerController(options?: { closeMs?: number | (() => number) }) {
   const params = useParams()
@@ -64,32 +76,102 @@ export function createSessionComposerController(options?: { closeMs?: number | (
   const [store, setStore] = createStore({
     sessionID: params.id,
     responding: undefined as string | undefined,
+    permissionFeedback: undefined as PermissionFeedback | undefined,
+    verifyingPermission: undefined as string | undefined,
     dock: todos().length > 0 && !done() && live(),
     closing: false,
     opening: false,
   })
 
-  const permissionResponding = createMemo(() => {
+  const permissionKey = () => {
     const perm = permissionRequest()
-    if (!perm) return false
-    return store.responding === perm.id
+    return perm ? ScopedKey.from(sdk().scope, sdk().directory, params.id ?? "", perm.sessionID, perm.id) : undefined
+  }
+  const permissionResponding = createMemo(() => !!permissionKey() && store.responding === permissionKey())
+  const permissionFeedback = () => store.permissionFeedback?.key === permissionKey() ? store.permissionFeedback : undefined
+  const permissionVerifying = () => !!permissionKey() && store.verifyingPermission === permissionKey()
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
   })
 
-  const decide = (response: "once" | "always" | "reject") => {
+  const capturePermission = () => {
     const perm = permissionRequest()
-    if (!perm) return
-    if (store.responding === perm.id) return
+    if (!perm) return undefined
+    const key = permissionKey()!
+    const source = sdk()
+    const originSync = sync()
+    const current = () => !disposed && key === permissionKey() && sdk().api === source.api && sync() === originSync
+    const retire = () => {
+      const pending = originSync.data.permission[perm.sessionID] ?? []
+      originSync.set("permission", perm.sessionID, pending.filter((item) => item.id !== perm.id))
+    }
+    return { perm, key, source, current, retire }
+  }
 
-    setStore("responding", perm.id)
-    sdk()
-      .api.permission.reply({ sessionID: perm.sessionID, requestID: perm.id, reply: response })
-      .catch((err: unknown) => {
-        const description = err instanceof Error ? err.message : String(err)
+  const finishPermission = (key: string) => {
+    if (disposed) return
+    setStore("responding", (id) => (id === key ? undefined : id))
+    setStore("verifyingPermission", (id) => (id === key ? undefined : id))
+  }
+
+  const verifyPermission = async (operation: NonNullable<ReturnType<typeof capturePermission>>) => {
+    const { perm, key, source, current, retire } = operation
+    setStore("verifyingPermission", key)
+    const status = await readPermissionRequestState(perm, () => source.api.permission.get(
+      { sessionID: perm.sessionID, requestID: perm.id },
+      { signal: AbortSignal.timeout(8_000) },
+    ))
+    if (!current()) return
+    const copy = permissionVerificationCopy(language.locale())
+    if (status === "ended") {
+      setStore("permissionFeedback", undefined)
+      retire()
+      showToast({ title: copy.ended })
+    } else {
+      setStore("permissionFeedback", status === "pending" ? { key, message: copy.pending }
+        : { key, message: copy.unknown, retry: "verify" })
+    }
+  }
+
+  const decide = (response: PermissionDecision) => {
+    const operation = capturePermission()
+    if (!operation) return
+    const { perm, key, source, current, retire } = operation
+    if (store.responding === key || permissionFeedback()?.retry === "verify") return
+    const signal = AbortSignal.timeout(15_000)
+    setStore({ responding: key, permissionFeedback: undefined })
+    source.api.permission
+      .reply(
+        { sessionID: perm.sessionID, requestID: perm.id, reply: response },
+        { signal },
+      )
+      .catch(async (err: unknown) => {
+        if (!current()) return
+        if (isPermissionRequestGone(err, perm.id)) {
+          retire()
+          const description =
+            language.locale() === "zh"
+              ? "这项授权请求已由其他窗口或运行流程处理，界面已自动刷新。"
+              : language.locale() === "zht"
+                ? "這項授權要求已由其他視窗或執行流程處理，介面已自動重新整理。"
+                : "This permission request was already handled elsewhere. The prompt has been refreshed."
+          showToast({ title: language.t("notification.permission.title"), description })
+          return
+        }
+        if ((signal.aborted || isTransientBootstrapReadError(err)) && await source.protocol.catch(() => undefined) === "v2") {
+          if (current()) await verifyPermission(operation)
+          return
+        }
+        if (!current()) return
+        const description = publicErrorMessage(managementErrorText(err, language.t("common.requestFailed"))).slice(
+          0,
+          500,
+        )
+        setStore("permissionFeedback", { key, message: description, retry: "decide", response })
         showToast({ title: language.t("common.requestFailed"), description })
       })
-      .finally(() => {
-        setStore("responding", (id) => (id === perm.id ? undefined : id))
-      })
+      .finally(() => finishPermission(key))
   }
 
   let timer: number | undefined
@@ -190,6 +272,19 @@ export function createSessionComposerController(options?: { closeMs?: number | (
     questionRequest,
     permissionRequest,
     permissionResponding,
+    permissionError: () => permissionFeedback()?.message,
+    permissionVerifying,
+    permissionNeedsCheck: () => permissionFeedback()?.retry === "verify",
+    permissionCanRetry: () => permissionFeedback()?.retry !== undefined,
+    retryPermission: () => {
+      const feedback = permissionFeedback()
+      if (feedback?.retry === "decide") return decide(feedback.response)
+      if (feedback?.retry !== "verify") return
+      const operation = capturePermission()
+      if (!operation || store.responding === operation.key) return
+      setStore("responding", operation.key)
+      void verifyPermission(operation).finally(() => finishPermission(operation.key))
+    },
     decide,
     todos,
     dock: () =>

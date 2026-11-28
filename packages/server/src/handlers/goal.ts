@@ -1,7 +1,9 @@
 import { GoalV2 } from "@arforge-ai/core/goal"
+import { DurableRun } from "@arforge-ai/core/runtime/durable-run"
 import { SessionV2 } from "@arforge-ai/core/session"
+import * as SessionCheckpoint from "@arforge-ai/core/session/checkpoint"
 import { SessionMessage } from "@arforge-ai/core/session/message"
-import { ConflictError, GoalNotFoundError, SessionNotFoundError } from "@arforge-ai/protocol/errors"
+import { ConflictError, GoalNotFoundError, InvalidRequestError, SessionNotFoundError } from "@arforge-ai/protocol/errors"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
 import { Api } from "../api"
@@ -50,6 +52,8 @@ export const GoalHandler = HttpApiBuilder.group(Api, "server.goal", (handlers) =
         Effect.fn(function* (ctx) {
           const goals = yield* GoalV2.Service
           const current = yield* withGoalNotFound(goals.get(ctx.params))
+          yield* ensureGoalRevision(current, ctx.payload.expectedRevision)
+          yield* ensurePriorRequestResolved(ctx.params)
           const promptID = SessionMessage.ID.create()
           const goal = yield* withGoalMutationErrors(
             goals.start({
@@ -66,6 +70,7 @@ export const GoalHandler = HttpApiBuilder.group(Api, "server.goal", (handlers) =
               delivery: "queue",
             })
             .pipe(
+              Effect.catchTag("SessionExecution.OperationError", (error) => Effect.fail(new InvalidRequestError({ message: error.message }))),
               Effect.tapError((error) =>
                 goals
                   .block({
@@ -109,6 +114,14 @@ export const GoalHandler = HttpApiBuilder.group(Api, "server.goal", (handlers) =
         "goal.resume",
         Effect.fn(function* (ctx) {
           const goals = yield* GoalV2.Service
+          const current = yield* withGoalNotFound(goals.get(ctx.params))
+          yield* ensureGoalRevision(current, ctx.payload.expectedRevision)
+          if (current.status === "paused" && current.promptID && (yield* session.active).has(current.sessionID))
+            return yield* new ConflictError({
+              resource: current.id,
+              message: "The Goal is still pausing. Wait for its current execution to stop before resuming.",
+            })
+          yield* ensurePriorRequestResolved(ctx.params)
           return {
             data: yield* withGoalMutationErrors(goals.resume({ ...ctx.params, ...ctx.payload })),
           }
@@ -191,6 +204,40 @@ function withGoalNotFound<A, R>(effect: Effect.Effect<A, GoalV2.NotFoundError, R
     ),
   )
 }
+
+const ensureGoalRevision = (goal: GoalV2.Info, expected: number) =>
+  goal.revision === expected
+    ? Effect.void
+    : Effect.fail(new ConflictError({
+        resource: goal.id,
+        message: `Goal revision changed from ${expected} to ${goal.revision}`,
+      }))
+
+const ensurePriorRequestResolved = Effect.fn("Goal.ensurePriorRequestResolved")(function* (input: {
+  sessionID: SessionV2.ID
+  goalID: GoalV2.ID
+}) {
+  const runs = yield* DurableRun.Service
+  // Match the formal runner's selected recovery. This excludes a normal
+  // running worker with a live lease and includes orphaned sends after a crash.
+  const prior = (yield* runs.recoverable(input.sessionID, { includeLiveRequestRecovery: true })).at(0)
+  if (!prior?.checkpoint) return
+  const checkpoint = prior.checkpoint
+  const cursor = yield* Effect.try({
+    try: () => SessionCheckpoint.fromContainer(checkpoint.state, input.sessionID),
+    catch: () => new ConflictError({
+      resource: input.goalID,
+      message: "Session recovery data requires review before running this Goal.",
+    }),
+  })
+  if (!cursor || cursor.legacy || cursor.kind !== SessionCheckpoint.KIND || !cursor.dispatch) return
+  return yield* new ConflictError({
+    resource: input.goalID,
+    message: cursor.dispatch.phase === "dispatching"
+      ? "The previous model request has an unknown outcome. Reconcile it through Session recovery before running this Goal."
+      : "A previous model request is ready for recovery. Use Session recovery before adding more work to this Goal.",
+  })
+})
 
 function withGoalMutationErrors<A, R>(
   effect: Effect.Effect<A, GoalV2.NotFoundError | GoalV2.InvalidStateError | GoalV2.StaleRevisionError, R>,

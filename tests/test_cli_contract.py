@@ -55,8 +55,12 @@ def test_cli_ansi_styles_emit_valid_single_escape_sequences(monkeypatch):
 
 
 def test_root_python_entrypoint_preserves_backend_exit_code():
+    # The repository-root Python launcher is now a thin bridge into the
+    # TypeScript CLI. Use a known migration guard so the assertion exercises
+    # the canonical exit-code contract without falling through to the
+    # interactive TUI's no-TTY diagnostic.
     result = subprocess.run(
-        [sys.executable, "main.py", "definitely-not-a-command"],
+        [sys.executable, "main.py", "ssh"],
         capture_output=True,
         check=False,
     )
@@ -929,14 +933,14 @@ def test_cli_stream_logs_artifact_creation(capsys, monkeypatch):
         def chat_stream(self, _user_input):
             yield {"type": "reasoning_started", "data": {}}
             yield {"type": "reasoning_completed", "data": {"reasoning": {}}}
-            yield {"type": "artifact.created", "data": {"artifact": {"path": "C:\\Users\\14181\\Desktop\\summary.txt", "source": "file.write"}}}
+            yield {"type": "artifact.created", "data": {"artifact": {"path": "C:\\Users\\ArforgeTester\\Desktop\\summary.txt", "source": "file.write"}}}
             yield {"type": "answer_delta", "data": {"content": "已生成桌面总结文件。"}}
             yield {"type": "done", "data": {"answer": "已生成桌面总结文件。", "reasoning": {}, "thinking_time": 0.2}}
 
     monkeypatch.setattr("arforge.cli.get_lang", lambda: "en")
     _print_stream(ArtifactAgent(), "生成txt到桌面")
     output = capsys.readouterr().out
-    assert "C:\\Users\\14181\\Desktop\\summary.txt" in output
+    assert "C:\\Users\\ArforgeTester\\Desktop\\summary.txt" in output
     assert "file.write -> created" in output
     assert "已生成桌面总结文件。" in output
 

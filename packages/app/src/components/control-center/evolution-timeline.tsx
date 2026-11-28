@@ -24,15 +24,6 @@ function actionInfo(action: string): { label: string; auto: boolean; color: stri
   return { label: action, auto, color: "#8b8b8b" }
 }
 
-function isHumanAction(event: AuditEvent): boolean {
-  const info = actionInfo(event.action)
-  if (!info.auto) return true
-  const metadata = (event.metadata ?? {}) as Record<string, unknown>
-  if (metadata.automatic === false) return true
-  const actor = event.actor ?? ""
-  return actor.startsWith("user:") || actor.startsWith("admin:")
-}
-
 function shortID(id: string): string {
   return id.length > 10 ? id.slice(0, 10) : id
 }

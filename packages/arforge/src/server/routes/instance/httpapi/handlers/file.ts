@@ -1,11 +1,11 @@
 import * as InstanceState from "@/effect/instance-state"
 import { FileSystem } from "@arforge-ai/core/filesystem"
-import { LocationServiceMap, locationServiceMapLayer } from "@arforge-ai/core/location-services"
+import { LocationServiceMap } from "@arforge-ai/core/location-services"
 import { Ripgrep } from "@arforge-ai/core/ripgrep"
 import { FSUtil } from "@arforge-ai/core/fs-util"
 import { Location } from "@arforge-ai/core/location"
 import { AbsolutePath, RelativePath } from "@arforge-ai/core/schema"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Option } from "effect"
 import ignore from "ignore"
 import path from "path"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
@@ -97,7 +97,8 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       const directory = (yield* InstanceState.context).directory
       const file = path.resolve(directory, ctx.query.path)
       if (!FSUtil.contains(directory, file)) return yield* Effect.die(new Error("Path escapes the location"))
-      if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(file)))) return { type: "text" as const, content: "" }
+      const exists = yield* FSUtil.Service.use((fs) => fs.exists(file)).pipe(Effect.orDie)
+      if (!exists) return { type: "text" as const, content: "", missing: true }
       return yield* filesystem(
         FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make(ctx.query.path) })),
       ).pipe(
@@ -105,22 +106,29 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
           Effect.gen(function* () {
             const text = item.content.includes(0)
               ? Option.none<string>()
-              : yield* Effect.sync(() => new TextDecoder("utf-8", { fatal: true }).decode(item.content)).pipe(
-                  Effect.option,
-                )
+              : yield* Effect.try({
+                  try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(item.content),
+                  catch: (error) => error,
+                }).pipe(Effect.option)
             return { item, text }
           }),
         ),
-        Effect.map(({ item, text }) =>
-          Option.isSome(text)
-            ? { type: "text" as const, content: text.value.trim() }
-            : {
-                type: "binary" as const,
-                content: Buffer.from(item.content).toString("base64"),
-                encoding: "base64" as const,
-                mimeType: item.mime,
-              },
-        ),
+        Effect.map(({ item, text }) => {
+          if (Option.isNone(text)) {
+            return {
+              type: "binary" as const,
+              content: Buffer.from(item.content).toString("base64"),
+              encoding: "base64" as const,
+              mimeType: item.mime,
+            }
+          }
+          // Source offsets and edit revisions use BOM-free text. Carry the
+          // signature separately so downloads can reconstruct the bytes.
+          if (text.value.startsWith("\uFEFF")) {
+            return { type: "text" as const, content: text.value.slice(1), bom: true }
+          }
+          return { type: "text" as const, content: text.value }
+        }),
       )
     })
 
@@ -136,4 +144,4 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       .handle("content", content)
       .handle("status", status)
   }),
-).pipe(Layer.provide(locationServiceMapLayer))
+)

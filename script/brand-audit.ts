@@ -1,12 +1,14 @@
 import path from "path"
-import { readdir } from "node:fs/promises"
+import { lstat, readdir } from "node:fs/promises"
 
 export type Category = "product" | "distribution" | "generated" | "fixture" | "compatibility" | "legal" | "audit"
 
 export interface Policy {
   readonly terms: ReadonlyArray<{ readonly id: string; readonly pattern: string }>
   readonly excludeDirectories: ReadonlyArray<string>
+  readonly excludePaths?: ReadonlyArray<string>
   readonly auditArtifacts: ReadonlyArray<string>
+  readonly externalReferences?: Readonly<Record<string, string>>
   readonly finalBudgets: Readonly<Record<Category, number>>
 }
 
@@ -121,9 +123,12 @@ export function classify(file: string, policy: Policy): Category {
 
 export function scanText(file: string, text: string, policy: Policy): Finding[] {
   const category = classify(file, policy)
+  const terms = policy.terms.map((term) => ({ id: term.id, pattern: new RegExp(term.pattern, "gi") }))
+  const reference = policy.externalReferences?.[slash(file)]
+  if (reference) text = text.replace(new RegExp(reference, "g"), "")
   return text.split(/\r?\n/).flatMap((line, index) =>
-    policy.terms.flatMap((term) => {
-      const count = Array.from(line.matchAll(new RegExp(term.pattern, "gi"))).length
+    terms.flatMap((term) => {
+      const count = Array.from(line.matchAll(term.pattern)).length
       return count === 0
         ? []
         : [{ term: term.id, category, file, line: index + 1, source: "content" as const, count }]
@@ -159,10 +164,14 @@ async function scan(root: string, policy: Policy): Promise<Report> {
   const findings: Finding[] = []
   let visitedFiles = 0
   let scannedTextFiles = 0
+  const excludedPath = (file: string) => policy.excludePaths?.some((excluded) =>
+    slash(file) === excluded || slash(file).startsWith(excluded + "/"),
+  ) ?? false
   async function* files(directory: string, relative = ""): AsyncGenerator<string> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (policy.excludeDirectories.includes(entry.name)) continue
       const raw = relative ? path.join(relative, entry.name) : entry.name
+      if (excludedPath(raw)) continue
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
         yield* files(path.join(directory, entry.name), raw)
@@ -172,7 +181,32 @@ async function scan(root: string, policy: Policy): Promise<Report> {
     }
   }
 
-  for await (const raw of files(root)) {
+  async function* sourceFiles() {
+    const git = Bun.which("git")
+    const metadata = await lstat(path.join(root, ".git")).catch((error) => {
+      if (error.code !== "ENOENT") throw error
+    })
+    if (git && metadata) {
+      const result = Bun.spawnSync([git, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+        cwd: root,
+        stderr: "pipe",
+        stdout: "pipe",
+      })
+      if (result.exitCode !== 0) throw new Error("Could not enumerate repository source for the brand audit")
+      for (const file of new Set(result.stdout.toString().split("\0").filter(Boolean))) {
+        if (excludedPath(file)) continue
+        if (file.split("/").slice(0, -1).some((dir) => policy.excludeDirectories.includes(dir))) continue
+        const entry = await lstat(path.join(root, file)).catch((error) => {
+          if (error.code !== "ENOENT") throw error
+        })
+        if (entry?.isFile()) yield file
+      }
+      return
+    }
+    yield* files(root)
+  }
+
+  for await (const raw of sourceFiles()) {
     visitedFiles += 1
     const file = slash(raw)
     const category = classify(file, policy)

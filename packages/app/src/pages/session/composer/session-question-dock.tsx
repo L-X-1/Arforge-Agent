@@ -12,9 +12,56 @@ import { useSDK } from "@/context/sdk"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useServerSDK } from "@/context/server-sdk"
+import { type ServerSync, useServerSync } from "@/context/server-sync"
+import { isTransientBootstrapReadError } from "@/context/global-sync/bootstrap-read"
 import { ScopedKey } from "@/utils/server-scope"
+import { useParams } from "@solidjs/router"
+import { ServerConnection } from "@/context/server"
+import { safeControlServerLabel } from "@/context/control-approval"
+import { publicErrorMessage } from "@/utils/public-error"
+import { managementErrorText } from "@/components/settings-v2/management-state"
+import { requestFeedbackCopy, SessionRequestFeedback, SessionRequestOrigin } from "./session-request-feedback"
 
-const cache = new Map<string, { tab: number; answers: QuestionAnswer[]; custom: string[]; customOn: boolean[] }>()
+const cache = new Map<string, {
+  tab: number
+  choices: QuestionAnswer[]
+  custom: string[]
+  customOn: boolean[]
+}>()
+
+type ResponseAction = "reply" | "reject"
+type ReceiptStatus = { phase: "sending" | "checking" | "unknown" | "pending"; action: ResponseAction }
+const createReceiptStore = () => createStore<Record<string, ReceiptStatus | undefined>>({})
+const receiptsByServer = new WeakMap<ServerSync, ReturnType<typeof createReceiptStore>>()
+
+function receiptStore(server: ServerSync) {
+  const existing = receiptsByServer.get(server)
+  if (existing) return existing
+  const store = createReceiptStore()
+  receiptsByServer.set(server, store)
+  return store
+}
+
+function questionReceiptCopy(locale: string) {
+  if (locale === "zht") return {
+    check: "核對提問狀態",
+    checking: "正在核對提問狀態…",
+    pending: "問題仍在等待回答。請確認答案後提交。",
+    unknown: "暫時無法確認提問狀態，請核對後再操作。",
+  }
+  if (locale.startsWith("zh")) return {
+    check: "核对提问状态",
+    checking: "正在核对提问状态…",
+    pending: "问题仍在等待回答。请确认答案后提交。",
+    unknown: "暂时无法确认提问状态，请核对后再操作。",
+  }
+  return {
+    check: "Check question status",
+    checking: "Checking question status…",
+    pending: "The question is still pending. Review your answer before submitting.",
+    unknown: "The question status is unavailable. Check it before taking another action.",
+  }
+}
 
 function Mark(props: { multi: boolean; picked: boolean; onClick?: (event: MouseEvent) => void }) {
   return (
@@ -64,8 +111,39 @@ function Option(props: {
 export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit: () => void }> = (props) => {
   const sdk = useSDK()
   const serverSDK = useServerSDK()
+  const serverSync = useServerSync()
+  const originSync = serverSync()
   const language = useLanguage()
-  const cacheKey = ScopedKey.from(serverSDK().scope, props.request.id)
+  const receipt = () => questionReceiptCopy(language.locale())
+  const params = useParams()
+  const api = sdk().api
+  const sourceScope = serverSDK().scope
+  const rootSessionID = params.id
+  const origin = {
+    server: safeControlServerLabel(ServerConnection.key(serverSDK().server)),
+    directory: sdk().directory,
+    sessionID: props.request.sessionID,
+    requestID: props.request.id,
+  }
+  const cacheKey = ScopedKey.from(sourceScope, origin.directory, origin.sessionID, origin.requestID)
+  const [receipts, setReceipts] = receiptStore(originSync)
+  const phase = () => receipts[cacheKey]?.phase
+  const setStatus = (next: ReceiptStatus | undefined) => setReceipts(cacheKey, next)
+  const needsCheck = () => phase() === "unknown"
+  const pending = () => originSync.session.data.question[origin.sessionID]?.some((item) => item.id === origin.requestID)
+  let disposed = false
+  const current = () =>
+    !disposed &&
+    serverSync() === originSync &&
+    serverSDK().scope === sourceScope &&
+    sdk().api === api &&
+    sdk().directory === origin.directory &&
+    params.id === rootSessionID &&
+    props.request.id === origin.requestID &&
+    props.request.sessionID === origin.sessionID
+  onCleanup(() => {
+    disposed = true
+  })
 
   const questions = createMemo(() => props.request.questions)
   const total = createMemo(() => questions().length)
@@ -73,13 +151,15 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   const cached = cache.get(cacheKey)
   const [store, setStore] = createStore({
     tab: cached?.tab ?? 0,
-    answers: cached?.answers ?? ([] as QuestionAnswer[]),
+    choices: cached?.choices ?? ([] as QuestionAnswer[]),
     custom: cached?.custom ?? ([] as string[]),
     customOn: cached?.customOn ?? ([] as boolean[]),
     editing: false,
     focus: 0,
     minimized: false,
     optionsHeight: 180,
+    error: "",
+    lastAction: "reply" as ResponseAction,
   })
 
   let root: HTMLDivElement | undefined
@@ -107,26 +187,6 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   const collapse = useSpring(() => (store.minimized ? 1 : 0), { visualDuration: 0.3, bounce: 0 })
   const hidden = createMemo(() => Math.max(0, Math.min(1, collapse())))
   const optionsOff = createMemo(() => hidden() > 0.98)
-
-  const customUpdate = (value: string, selected: boolean = on()) => {
-    const prev = input().trim()
-    const next = value.trim()
-
-    setStore("custom", store.tab, value)
-    if (!selected) return
-
-    if (multi()) {
-      setStore("answers", store.tab, (current = []) => {
-        const removed = prev ? current.filter((item) => item.trim() !== prev) : current
-        if (!next) return removed
-        if (removed.some((item) => item.trim() === next)) return removed
-        return [...removed, next]
-      })
-      return
-    }
-
-    setStore("answers", store.tab, next ? [next] : [])
-  }
 
   const measure = () => {
     if (!root) return
@@ -157,7 +217,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
     if (store.customOn[tab] === true) return list.length
     return Math.max(
       0,
-      list.findIndex((item) => store.answers[tab]?.includes(item.label) ?? false),
+      list.findIndex((item) => store.choices[tab]?.includes(item.label) ?? false),
     )
   }
 
@@ -209,110 +269,150 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   onCleanup(() => {
     if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
     if (replied) return
+    if (!pending()) {
+      settled()
+      return
+    }
     cache.set(cacheKey, {
       tab: store.tab,
-      answers: store.answers.map((a) => (a ? [...a] : [])),
+      choices: store.choices.map((choice) => (choice ? [...choice] : [])),
       custom: store.custom.map((s) => s ?? ""),
       customOn: store.customOn.map((b) => b ?? false),
     })
   })
 
-  const fail = (err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err)
+  const settled = () => {
+    replied = true
+    cache.delete(cacheKey)
+    setStatus(undefined)
+  }
+  const acknowledge = () => {
+    settled()
+    // The captured server owns the acknowledged request even after this dock unmounts.
+    originSync.question.retire(origin.sessionID, origin.requestID)
+  }
+  const check = async () => {
+    if (phase() === "checking" || !pending()) return
+    const action = receipts[cacheKey]?.action ?? store.lastAction
+    setStatus({ phase: "checking", action })
+    const verified = await originSync.question.check(origin.sessionID)
+    if (!pending()) {
+      settled()
+      return
+    }
+    setStatus({ phase: verified ? "pending" : "unknown", action })
+  }
+  const fail = async (err: unknown) => {
+    if (isTransientBootstrapReadError(err)) return check()
+    setStatus(undefined)
+    if (!current()) return
+    const message = publicErrorMessage(managementErrorText(err, language.t("common.requestFailed"))).slice(0, 500)
+    setStore("error", message)
     showToast({ title: language.t("common.requestFailed"), description: message })
   }
 
   const replyMutation = useMutation(() => ({
     mutationFn: (answers: QuestionAnswer[]) =>
-      sdk().api.question.reply({ sessionID: props.request.sessionID, requestID: props.request.id, answers }),
+      api.question.reply({ sessionID: origin.sessionID, requestID: origin.requestID, answers }),
     onMutate: () => {
+      if (!current()) return
+      setStore({ error: "", lastAction: "reply" })
       props.onSubmit()
     },
-    onSuccess: () => {
-      replied = true
-      cache.delete(cacheKey)
-    },
+    onSuccess: acknowledge,
     onError: fail,
   }))
 
   const rejectMutation = useMutation(() => ({
-    mutationFn: () => sdk().api.question.reject({ sessionID: props.request.sessionID, requestID: props.request.id }),
+    mutationFn: () => api.question.reject({ sessionID: origin.sessionID, requestID: origin.requestID }),
     onMutate: () => {
+      if (!current()) return
+      setStore({ error: "", lastAction: "reject" })
       props.onSubmit()
     },
-    onSuccess: () => {
-      replied = true
-      cache.delete(cacheKey)
-    },
+    onSuccess: acknowledge,
     onError: fail,
   }))
 
-  const sending = createMemo(() => replyMutation.isPending || rejectMutation.isPending)
+  const sending = createMemo(() => {
+    const state = phase()
+    return replyMutation.isPending || rejectMutation.isPending || state === "checking" || state === "sending"
+  })
+  const responseDisabled = () => sending() || needsCheck()
 
   const reply = async (answers: QuestionAnswer[]) => {
-    if (sending()) return
-    await replyMutation.mutateAsync(answers)
+    if (responseDisabled() || !current()) return
+    setStatus({ phase: "sending", action: "reply" })
+    try {
+      await replyMutation.mutateAsync(answers)
+    } catch {
+      /* onError owns the scoped, persistent failure feedback. */
+    }
   }
 
   const reject = async () => {
-    if (sending()) return
-    await rejectMutation.mutateAsync()
+    if (responseDisabled() || !current()) return
+    setStatus({ phase: "sending", action: "reject" })
+    try {
+      await rejectMutation.mutateAsync()
+    } catch {
+      /* onError owns the scoped, persistent failure feedback. */
+    }
   }
 
-  const submit = () => void reply(questions().map((_, i) => store.answers[i] ?? []))
+  const answersFor = (tab: number): QuestionAnswer => {
+    const choices = [...(store.choices[tab] ?? [])]
+    const custom = store.customOn[tab] ? store.custom[tab]?.trim() : undefined
+    if (custom && !choices.some((choice) => choice.trim() === custom)) choices.push(custom)
+    return choices
+  }
+  const submit = () => void reply(questions().map((_, i) => answersFor(i)))
 
   const answered = (i: number) => {
-    if ((store.answers[i]?.length ?? 0) > 0) return true
+    if ((store.choices[i]?.length ?? 0) > 0) return true
     return store.customOn[i] === true && (store.custom[i] ?? "").trim().length > 0
   }
 
-  const picked = (answer: string) => store.answers[store.tab]?.includes(answer) ?? false
+  const picked = (answer: string) => store.choices[store.tab]?.includes(answer) ?? false
 
-  const pick = (answer: string, custom: boolean = false) => {
-    setStore("answers", store.tab, [answer])
-    if (custom) setStore("custom", store.tab, answer)
-    if (!custom) setStore("customOn", store.tab, false)
+  const pick = (answer: string) => {
+    setStore("choices", store.tab, [answer])
+    setStore("customOn", store.tab, false)
     setStore("editing", false)
   }
 
   const toggle = (answer: string) => {
-    setStore("answers", store.tab, (current = []) => {
+    setStore("choices", store.tab, (current = []) => {
       if (current.includes(answer)) return current.filter((item) => item !== answer)
       return [...current, answer]
     })
   }
 
-  const customToggle = () => {
+  const customOpen = () => {
     if (sending()) return
     setStore("focus", options().length)
+    if (!multi()) setStore("choices", store.tab, [])
+    setStore("customOn", store.tab, true)
+    setStore("editing", true)
+  }
 
-    if (!multi()) {
-      setStore("customOn", store.tab, true)
-      setStore("editing", true)
-      customUpdate(input(), true)
+  const customToggle = () => {
+    if (sending()) return
+    if (!multi() || !on()) {
+      customOpen()
       return
     }
-
-    const next = !on()
-    setStore("customOn", store.tab, next)
-    if (next) {
-      setStore("editing", true)
-      customUpdate(input(), true)
-      return
-    }
-
-    const value = input().trim()
-    if (value) setStore("answers", store.tab, (current = []) => current.filter((item) => item.trim() !== value))
+    setStore("customOn", store.tab, false)
     setStore("editing", false)
     focus(options().length)
   }
 
-  const customOpen = () => {
-    if (sending()) return
-    setStore("focus", options().length)
-    if (!on()) setStore("customOn", store.tab, true)
-    setStore("editing", true)
-    customUpdate(input(), true)
+  const customKeyDown = (event: KeyboardEvent) => {
+    if (!multi() || event.key !== " " || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!on() && !event.repeat) return
+    event.preventDefault()
+    if (!event.repeat) customToggle()
   }
 
   const move = (step: number) => {
@@ -321,7 +421,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   }
 
   const nav = (event: KeyboardEvent) => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
 
     if (event.key === "Escape") {
       event.preventDefault()
@@ -386,7 +486,6 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
 
   const commitCustom = () => {
     setStore("editing", false)
-    customUpdate(input())
     focus(options().length)
   }
 
@@ -410,6 +509,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
 
   const next = () => {
     if (sending()) return
+    if (needsCheck() && last()) return
     if (store.editing) commitCustom()
 
     if (store.tab >= total() - 1) {
@@ -455,6 +555,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
     <div data-component="session-question-dock">
       <DockPrompt
         kind="question"
+        busy={sending()}
         ref={(el) => (root = el)}
         onKeyDown={nav}
         header={
@@ -496,8 +597,10 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
         }
         footer={
           <>
-            <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
-              {language.t("ui.common.dismiss")}
+            <Button variant="ghost" size="large" disabled={responseDisabled()} onClick={reject} aria-keyshortcuts="Escape">
+              {rejectMutation.isPending
+                ? requestFeedbackCopy(language.locale()).dismiss
+                : language.t("ui.common.dismiss")}
             </Button>
             <div data-slot="question-footer-actions">
               <Show when={store.tab > 0}>
@@ -508,16 +611,40 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
               <Button
                 variant={last() ? "primary" : "secondary"}
                 size="large"
-                disabled={sending()}
+                disabled={sending() || (last() && needsCheck())}
                 onClick={next}
                 aria-keyshortcuts="Meta+Enter Control+Enter"
               >
-                {last() ? language.t("ui.common.submit") : language.t("ui.common.next")}
+                {replyMutation.isPending
+                  ? requestFeedbackCopy(language.locale()).answer
+                  : last()
+                    ? language.t("ui.common.submit")
+                    : language.t("ui.common.next")}
               </Button>
             </div>
           </>
         }
       >
+        <SessionRequestOrigin origin={origin} />
+        <SessionRequestFeedback
+          busy={
+            phase() === "checking"
+              ? receipt().checking
+              : sending()
+                ? (receipts[cacheKey]?.action ?? store.lastAction) === "reject"
+                  ? requestFeedbackCopy(language.locale()).dismiss
+                  : requestFeedbackCopy(language.locale()).answer
+                : undefined
+          }
+          error={needsCheck() ? receipt().unknown : phase() === "pending" ? receipt().pending : store.error}
+          onRetry={() => {
+            if (needsCheck()) {
+              if (current()) void check()
+            } else if ((receipts[cacheKey]?.action ?? store.lastAction) === "reject") void reject()
+            else submit()
+          }}
+          retryLabel={needsCheck() ? receipt().check : undefined}
+        />
         <div
           data-slot="question-text"
           style={{
@@ -574,6 +701,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
                 disabled={sending()}
                 onFocus={() => setStore("focus", options().length)}
                 onClick={customOpen}
+                onKeyDown={customKeyDown}
               >
                 <Mark multi={multi()} picked={on()} onClick={toggleCustomMark} />
                 <span data-slot="question-option-main">
@@ -614,6 +742,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
                   rows={1}
                   disabled={sending()}
                   onKeyDown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return
                     if (e.key === "Escape") {
                       e.preventDefault()
                       setStore("editing", false)
@@ -626,7 +755,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
                     commitCustom()
                   }}
                   onInput={(e) => {
-                    customUpdate(e.currentTarget.value)
+                    setStore("custom", store.tab, e.currentTarget.value)
                     resizeInput(e.currentTarget)
                   }}
                 />

@@ -2,6 +2,7 @@ import { createSimpleContext } from "@arforge-ai/ui/context"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction } from "../desktop-menu"
+import type { BrowserWorkbenchPlatform } from "../browser-workbench"
 import { ServerConnection } from "./server"
 import type { WslServersPlatform } from "../wsl/types"
 import type { UpdaterPlatform } from "../updater"
@@ -34,6 +35,9 @@ type PlatformBase = {
   /** Open a URL in the default browser */
   openLink(url: string): void
 
+  /** Report whether the browser accepted the handoff, when the caller needs feedback. */
+  tryOpenLink?(url: string): boolean | Promise<boolean>
+
   /** Open a local path in a local app (desktop only) */
   openPath?(path: string, app?: string): Promise<void>
 
@@ -42,6 +46,9 @@ type PlatformBase = {
 
   /** Restart the app  */
   restart(): Promise<void>
+
+  /** After flushing storage, prepare an internal route or cancel the renderer reload. */
+  reloadView?(prepare: () => string | undefined): Promise<void>
 
   /** Navigate back in history */
   back(): void
@@ -69,6 +76,9 @@ type PlatformBase = {
 
   /** Stable platform window identity for window-scoped persistence */
   windowID?: string
+
+  /** Authenticated Web principal namespace, captured for this workspace lifetime. */
+  persistenceScope?: string
 
   /** Application-global desktop updater */
   updater?: UpdaterPlatform
@@ -102,6 +112,9 @@ type PlatformBase = {
 
   /** Allow native pinch/Ctrl-scroll zoom gestures (desktop only) */
   setPinchZoomEnabled?(enabled: boolean): Promise<void> | void
+
+  /** Run a desktop-only menu action from the app chrome */
+  browserWorkbench?: BrowserWorkbenchPlatform
 
   /** Run a desktop-only menu action from the app chrome */
   runDesktopMenuAction?(action: DesktopMenuAction): Promise<void> | void

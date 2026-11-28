@@ -1,5 +1,6 @@
 import { onMount } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
+import type { PromptInputV2AttachmentReadIssue, PromptInputV2Store } from "./store"
 import type { PromptInputV2Attachment, PromptInputV2Prompt } from "./types"
 
 const accepted = [
@@ -60,11 +61,8 @@ const accepted = [
   ".zsh",
 ]
 
-type PromptTarget = {
-  current: () => PromptInputV2Prompt
-  cursor: () => number | undefined
-  set: (prompt: PromptInputV2Prompt, cursor?: number) => void
-}
+type PromptTarget = ReturnType<PromptInputV2Store["capture"]>
+const attachmentReadFailure = "Could not read attachment."
 
 export type PromptInputV2AttachmentConfig = {
   picker?: (
@@ -88,39 +86,50 @@ export function createPromptInputV2Attachments(
     setDraggingType: (type: "image" | "@mention" | null) => void
   },
 ) {
-  const capture = () => {
-    const prompt = input.capture()
-    const editor = input.editor()
-    if (!editor) return
-    return { prompt, cursor: prompt.cursor() ?? cursorPosition(editor) }
-  }
-  const add = async (file: File, toast = true, target = capture()) => {
-    if (!target) return false
-    const mime = await attachmentMime(file)
-    if (!mime) {
-      if (toast) input.warn()
-      return false
+  const capture = () => input.editor() ? input.capture() : undefined
+  let pickerTarget: ReturnType<typeof capture>
+  const add = async (file: File, target: PromptTarget) => {
+    let attachment: PromptInputV2Attachment
+    try {
+      const mime = await attachmentMime(file)
+      if (!mime) return "unsupported"
+      const url = await dataUrl(file, mime)
+      attachment = {
+        type: "image",
+        id: globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2),
+        filename: file.name,
+        sourcePath: input.getPathForFile?.(file) || undefined,
+        mime,
+        dataUrl: url,
+      }
+    } catch {
+      target.queueAttachmentReadIssue("read-failed")
+      return "failed"
     }
-    const url = await dataUrl(file, mime)
-    if (!url) return false
-    const attachment: PromptInputV2Attachment = {
-      type: "image",
-      id: globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2),
-      filename: file.name,
-      sourcePath: input.getPathForFile?.(file) || undefined,
-      mime,
-      dataUrl: url,
-    }
-    target.prompt.set([...target.prompt.current(), attachment], target.cursor)
-    return true
+    // File reads can finish after the user moves the caret or adds more text.
+    target.set([...target.current(), attachment])
+    return "added"
   }
-  const addAttachments = async (files: File[], toast = true, target = capture()) => {
-    const found = await files.reduce(async (result, file) => {
-      const previous = await result
-      return (await add(file, false, target)) || previous
-    }, Promise.resolve(false))
-    if (!found && files.length > 0 && toast) input.warn()
-    return found
+  const addOne = async (file: File, target: PromptTarget) => {
+    if (await add(file, target) === "unsupported") target.queueAttachmentReadIssue("unsupported")
+  }
+  const readBatch = (target: PromptTarget, read: () => Promise<void>) =>
+    target.trackAttachmentRead(async () => {
+      try {
+        await read()
+      } catch {
+        target.queueAttachmentReadIssue("read-failed")
+      }
+    })
+  const addAttachments = (files: File[], target = capture()) => {
+    if (!target || files.length === 0) return
+    return readBatch(target, async () => {
+      let hasUnsupported = false
+      for (const file of files) {
+        if (await add(file, target) === "unsupported") hasUnsupported = true
+      }
+      if (hasUnsupported) target.queueAttachmentReadIssue("unsupported")
+    })
   }
   const handlePaste = async (event: ClipboardEvent) => {
     const clipboardData = event.clipboardData
@@ -135,13 +144,17 @@ export function createPromptInputV2Attachments(
       return file ? [file] : []
     })
     if (files.length > 0) {
-      await addAttachments(files, true, target)
+      await addAttachments(files, target)
       return
     }
     const plainText = clipboardData.getData("text/plain") ?? ""
-    if (input.readClipboardImage && !plainText) {
-      const file = await input.readClipboardImage()
-      if (file && (await add(file, true, target))) return
+    const readClipboardImage = input.readClipboardImage
+    if (readClipboardImage && !plainText) {
+      await readBatch(target, async () => {
+        const file = await readClipboardImage()
+        if (file) await addOne(file, target)
+      })
+      return
     }
     if (!plainText) return
     const text = plainText.includes("\r") ? plainText.replace(/\r\n?/g, "\n") : plainText
@@ -186,27 +199,44 @@ export function createPromptInputV2Attachments(
   })
 
   return {
-    addAttachments,
+    publishReadIssue(issue: PromptInputV2AttachmentReadIssue) {
+      if (issue === "unsupported") input.warn()
+      else input.onError(new Error(attachmentReadFailure))
+    },
+    addPickedAttachments(files: File[]) {
+      const target = pickerTarget ?? capture()
+      pickerTarget = undefined
+      return addAttachments(files, target)
+    },
+    cancelPicker() { pickerTarget = undefined },
     handlePaste,
     handleDrop,
     pick(fallback: () => void) {
-      if (!input.picker) {
+      const target = capture()
+      if (!target) return
+      const picker = input.picker
+      if (!picker) {
+        pickerTarget = target
         fallback()
         return
       }
-      void input
-        .picker({ defaultPath: input.directory(), multiple: true, accept: accepted }, (file) => add(file))
-        .catch(input.onError)
+      // The native picker reads each selected file before invoking its callback.
+      void readBatch(target, () =>
+        picker({ defaultPath: input.directory(), multiple: true, accept: accepted }, (file) => addOne(file, target)),
+      )
     },
   }
 }
 
 function dataUrl(file: File, mime: string) {
-  return new Promise<string>((resolve) => {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
-    reader.addEventListener("error", () => resolve(""))
+    const fail = () => reject(new Error(attachmentReadFailure))
+    reader.addEventListener("error", fail)
+    reader.addEventListener("abort", fail)
     reader.addEventListener("load", () => {
       const value = typeof reader.result === "string" ? reader.result : ""
+      if (!value) return fail()
       const index = value.indexOf(",")
       resolve(index === -1 ? value : `data:${mime};base64,${value.slice(index + 1)}`)
     })
@@ -247,17 +277,6 @@ async function attachmentMime(file: File) {
   const control = bytes.filter((byte) => byte < 9 || (byte > 13 && byte < 32)).length
   if (bytes.length > 0 && control / bytes.length > 0.3) return
   return "text/plain"
-}
-
-function cursorPosition(editor: HTMLElement) {
-  const selection = window.getSelection()
-  if (!selection || selection.rangeCount === 0) return 0
-  const range = selection.getRangeAt(0)
-  if (!editor.contains(range.startContainer)) return 0
-  const before = range.cloneRange()
-  before.selectNodeContents(editor)
-  before.setEnd(range.startContainer, range.startOffset)
-  return before.toString().replace(/\u200B/g, "").length
 }
 
 function largePaste(text: string) {

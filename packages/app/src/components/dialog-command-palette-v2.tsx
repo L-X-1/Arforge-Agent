@@ -2,11 +2,12 @@ import { getDirectory, getFilename } from "@arforge-ai/core/util/path"
 import { FileIcon } from "@arforge-ai/ui/file-icon"
 import { ScrollView } from "@arforge-ai/ui/scroll-view"
 import { Dialog, DialogBody } from "@arforge-ai/ui/v2/dialog-v2"
+import { ButtonV2 } from "@arforge-ai/ui/v2/button-v2"
 import { Icon } from "@arforge-ai/ui/v2/icon"
 import { KeybindV2 } from "@arforge-ai/ui/v2/keybind-v2"
 import { TextInputV2 } from "@arforge-ai/ui/v2/text-input-v2"
 import { useDialog } from "@arforge-ai/ui/context/dialog"
-import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js"
 import { commandPaletteOptions, formatKeybindParts, useCommand } from "@/context/command"
 import { useGlobal } from "@/context/global"
 import { useLanguage } from "@/context/language"
@@ -25,9 +26,13 @@ import {
 import "./dialog-command-palette-v2.css"
 
 function groups(entries: CommandPaletteEntry[]) {
-  const map = new Map<string, CommandPaletteEntry[]>()
-  for (const entry of entries) map.set(entry.category, [...(map.get(entry.category) ?? []), entry])
-  return Array.from(map.entries()).map(([category, entries]) => ({ category, entries }))
+  const map = new Map<string, Map<string, CommandPaletteEntry>>()
+  for (const entry of entries) {
+    const items = map.get(entry.category) ?? new Map<string, CommandPaletteEntry>()
+    items.set(entry.id, entry)
+    map.set(entry.category, items)
+  }
+  return map
 }
 
 function matchesEntry(entry: CommandPaletteEntry, query: string) {
@@ -36,24 +41,22 @@ function matchesEntry(entry: CommandPaletteEntry, query: string) {
 }
 
 export function DialogCommandPaletteV2(props: { onOpenFile?: (path: string) => void }) {
-  const palette = createCommandPaletteModel(props)
-  const loadItems = async (text: string) => {
-    const q = text.trim()
-    if (!q) return [...palette.preferredCommandEntries(), ...palette.recentFileEntries()]
-
-    const [files, nextSessions] = await Promise.all([palette.file.searchFiles(q), Promise.resolve(palette.sessions(q))])
+  const palette = createCommandPaletteModel({ ...props, throwOnSearchError: true })
+  const localItems = (query: string) => query
+    ? palette.commandEntries().filter((entry) => matchesEntry(entry, query))
+    : [...palette.preferredCommandEntries(), ...palette.recentFileEntries()]
+  const loadFiles = async (query: string, signal: AbortSignal) => {
+    const files = await palette.file.searchFiles(query, { signal, throwOnError: true })
     const category = palette.language.t("palette.group.files")
-    return [
-      ...palette.commandEntries().filter((entry) => matchesEntry(entry, q)),
-      ...nextSessions,
-      ...files.map((path) => createCommandPaletteFileEntry(path, category)),
-    ]
+    return files.map((path) => createCommandPaletteFileEntry(path, category))
   }
 
   return (
     <CommandPaletteView
       placeholder={palette.language.t("palette.search.placeholder")}
-      loadItems={loadItems}
+      localItems={localItems}
+      loadSessions={palette.sessions}
+      loadFiles={loadFiles}
       highlight={palette.highlight}
       select={palette.select}
       close={palette.close}
@@ -82,6 +85,7 @@ export function DialogHomeCommandPaletteV2(props: {
     load: (search, signal) => serverCtx.sdk.api.session.list({ parentID: null, search, limit: 50 }, { signal }),
     untitled: () => language.t("command.session.new"),
     category: () => language.t("command.category.session"),
+    throwOnError: true,
   })
 
   const highlight = (item: CommandPaletteEntry | undefined) => {
@@ -101,11 +105,9 @@ export function DialogHomeCommandPaletteV2(props: {
     }
     if (item.type === "session") props.onSelectSession(item)
   }
-  const loadItems = async (text: string) => {
-    const query = text.trim()
-    if (!query) return commandEntries().slice(0, 5)
-    return [...commandEntries().filter((entry) => matchesEntry(entry, query)), ...(await sessions(query))]
-  }
+  const localItems = (query: string) => query
+    ? commandEntries().filter((entry) => matchesEntry(entry, query))
+    : commandEntries().slice(0, 5)
 
   onCleanup(() => {
     if (state.committed) return
@@ -115,7 +117,8 @@ export function DialogHomeCommandPaletteV2(props: {
   return (
     <CommandPaletteView
       placeholder={language.t("palette.search.placeholder.home")}
-      loadItems={loadItems}
+      localItems={localItems}
+      loadSessions={sessions}
       highlight={highlight}
       select={select}
       close={() => dialog.close()}
@@ -125,7 +128,9 @@ export function DialogHomeCommandPaletteV2(props: {
 
 function CommandPaletteView(props: {
   placeholder: string
-  loadItems: (text: string) => CommandPaletteEntry[] | Promise<CommandPaletteEntry[]>
+  localItems: (query: string) => CommandPaletteEntry[]
+  loadSessions: (query: string) => Promise<CommandPaletteEntry[]>
+  loadFiles?: (text: string, signal: AbortSignal) => Promise<CommandPaletteEntry[]>
   highlight: (item: CommandPaletteEntry | undefined) => void
   select: (item: CommandPaletteEntry | undefined) => void
   close: () => void
@@ -133,39 +138,85 @@ function CommandPaletteView(props: {
   const language = useLanguage()
   const tabs = useTabs()
   const [query, setQuery] = createSignal("")
-  const [active, setActive] = createSignal(0)
+  const [active, setActive] = createSignal<string>()
 
-  const [entries] = createResource(query, props.loadItems, { initialValue: [] as CommandPaletteEntry[] })
-  // Render stale results while a new query loads to avoid flashing "Loading" per keystroke.
-  const visibleEntries = createMemo(() => uniqueCommandPaletteEntries(entries.latest ?? []))
+  type Results = { query: string; items: CommandPaletteEntry[]; failed?: boolean }
+  const empty: Results = { query: "", items: [] }
+  const localEntries = createMemo(() => props.localItems(query().trim()))
+  async function loadResults(text: string, load: () => Promise<CommandPaletteEntry[]>): Promise<Results> {
+    try {
+      return { query: text, items: await load() }
+    } catch {
+      return { query: text, items: [], failed: true }
+    }
+  }
+  const [sessions, { refetch: retrySessions }] = createResource(
+    query, (text) => loadResults(text, () => props.loadSessions(text.trim())), { initialValue: empty },
+  )
+  let fileSearch: AbortController | undefined
+  onCleanup(() => fileSearch?.abort())
+  const [files, { refetch: retryFiles }] = createResource(query, (text): Results | Promise<Results> => {
+    fileSearch?.abort()
+    fileSearch = undefined
+    if (!props.loadFiles || !text.trim()) return { query: text, items: [] }
+    const search = new AbortController()
+    fileSearch = search
+    const load = props.loadFiles
+    return loadResults(text, () => load(text.trim(), search.signal))
+  }, { initialValue: empty })
+
+  const loading = () => sessions.loading || files.loading
+  const filesFailed = () => !files.loading && files.latest?.query === query() && files.latest.failed === true
+  const sessionsFailed = () => !sessions.loading && sessions.latest?.query === query() && sessions.latest.failed === true
+  const failed = () => filesFailed() || sessionsFailed()
+  const readyEntries = createMemo(() => uniqueCommandPaletteEntries([
+    ...localEntries(),
+    ...(!sessions.loading && sessions.latest?.query === query() ? sessions.latest.items : []),
+    ...(!files.loading && files.latest?.query === query() ? files.latest.items : []),
+  ]))
+  // Keep previous remote results visible during an empty wait, with selection disabled.
+  const visibleEntries = createMemo(() => {
+    const ready = readyEntries()
+    if (ready.length || !loading()) return ready
+    return uniqueCommandPaletteEntries([...(sessions.latest?.items ?? []), ...(files.latest?.items ?? [])])
+  })
+  const selectable = createMemo(() => new Set(readyEntries().map(item => item.id)))
   const groupedEntries = createMemo(() => groups(visibleEntries()))
-  const activeEntry = createMemo(() => visibleEntries()[active()])
+  const activeEntry = createMemo(() => readyEntries().find(item => item.id === active()) ?? readyEntries()[0])
   const openSessions = createMemo(
     () => new Set(tabs.store.flatMap((tab) => (tab.type === "session" ? [`${tab.server}\0${tab.sessionId}`] : []))),
   )
 
-  createEffect(() => {
-    query()
-    visibleEntries()
-    setActive(0)
-  })
+  createEffect(on(query, () => setActive(undefined)))
 
   createEffect(() => {
-    props.highlight(activeEntry())
+    const entry = activeEntry()
+    if (entry && entry.id !== untrack(active)) setActive(entry.id)
+    props.highlight(entry)
   })
 
   let resultsRef: HTMLDivElement | undefined
+  let searchInput: HTMLInputElement | undefined
+
+  const retryFailedSearches = () => {
+    if (!failed()) return
+    searchInput?.focus({ preventScroll: true })
+    if (filesFailed()) void retryFiles()
+    if (sessionsFailed()) void retrySessions()
+  }
 
   const move = (delta: -1 | 1) => {
-    const count = visibleEntries().length
-    if (count === 0) return
-    setActive((index) => (index + delta + count) % count)
+    const items = readyEntries()
+    if (!items.length) return
+    const index = items.findIndex(item => item.id === activeEntry()?.id)
+    setActive(items[(index + delta + items.length) % items.length]?.id)
     requestAnimationFrame(() => {
       resultsRef?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest" })
     })
   }
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return
     if (event.key === "ArrowDown") {
       event.preventDefault()
       move(1)
@@ -178,7 +229,8 @@ function CommandPaletteView(props: {
     }
     if (event.key === "Enter") {
       event.preventDefault()
-      props.select(activeEntry())
+      const item = activeEntry()
+      if (item) props.select(item)
       return
     }
     if (event.key === "Escape") {
@@ -192,6 +244,7 @@ function CommandPaletteView(props: {
       <DialogBody class="command-palette-v2-body">
         <div class="command-palette-v2-search">
           <TextInputV2
+            ref={(element) => { searchInput = element }}
             value={query()}
             autofocus
             autocomplete="off"
@@ -203,40 +256,61 @@ function CommandPaletteView(props: {
             onKeyDown={handleKeyDown}
           />
         </div>
+        <Show when={failed()}>
+          <div class="command-palette-v2-failure">
+            <div role="status">
+              <Show when={filesFailed()}><div>{language.t("palette.search.filesFailed")}</div></Show>
+              <Show when={sessionsFailed()}><div>{language.t("palette.search.sessionsFailed")}</div></Show>
+            </div>
+            <ButtonV2 type="button" variant="ghost" size="small" onClick={retryFailedSearches}>
+              {language.t("common.retry")}
+            </ButtonV2>
+          </div>
+        </Show>
         <ScrollView class="command-palette-v2-scroll" viewportRef={(el) => (resultsRef = el)}>
-          <div class="command-palette-v2-results" role="listbox">
+          <div class="command-palette-v2-results" role="listbox" aria-busy={loading()}>
             <Show
               when={visibleEntries().length > 0}
               fallback={
-                <div class="command-palette-v2-state">
-                  {entries.loading ? language.t("common.loading") : language.t("palette.empty")}
-                </div>
+                <Show when={loading() || !failed()}>
+                  <div class="command-palette-v2-state">
+                    {loading() ? language.t("common.loading") : language.t("palette.empty")}
+                  </div>
+                </Show>
               }
             >
-              <For each={groupedEntries()}>
-                {(group) => (
-                  <div class="command-palette-v2-group">
-                    <Show when={group.category}>
-                      <div class="command-palette-v2-group-title">{group.category}</div>
-                    </Show>
-                    <For each={group.entries}>
-                      {(item) => (
-                        <PaletteRow
-                          item={item}
-                          active={activeEntry()?.id === item.id}
-                          language={language}
-                          sessionOpen={
-                            item.server && item.sessionID
-                              ? openSessions().has(`${item.server}\0${item.sessionID}`)
-                              : false
-                          }
-                          onActive={() => setActive(visibleEntries().findIndex((entry) => entry.id === item.id))}
-                          onSelect={() => props.select(item)}
-                        />
-                      )}
-                    </For>
-                  </div>
-                )}
+              <For each={[...groupedEntries().keys()]}>
+                {(category) => {
+                  const entries = () => groupedEntries().get(category)
+                  return (
+                    <div class="command-palette-v2-group">
+                      <Show when={category}>
+                        <div class="command-palette-v2-group-title">{category}</div>
+                      </Show>
+                      <For each={[...(entries()?.keys() ?? [])]}>
+                        {(id) => (
+                          <Show when={entries()?.get(id)}>
+                            {(item) => (
+                              <PaletteRow
+                                item={item()}
+                                disabled={!selectable().has(id)}
+                                active={activeEntry()?.id === id}
+                                language={language}
+                                sessionOpen={
+                                  item().server && item().sessionID
+                                    ? openSessions().has(`${item().server}\0${item().sessionID}`)
+                                    : false
+                                }
+                                onActive={() => { if (selectable().has(id)) setActive(id) }}
+                                onSelect={() => { if (selectable().has(id)) props.select(item()) }}
+                              />
+                            )}
+                          </Show>
+                        )}
+                      </For>
+                    </div>
+                  )
+                }}
               </For>
             </Show>
           </div>
@@ -248,6 +322,7 @@ function CommandPaletteView(props: {
 
 function PaletteRow(props: {
   item: CommandPaletteEntry
+  disabled: boolean
   active: boolean
   language: ReturnType<typeof useLanguage>
   sessionOpen: boolean
@@ -264,6 +339,7 @@ function PaletteRow(props: {
       type="button"
       class="command-palette-v2-row group"
       role="option"
+      disabled={props.disabled}
       aria-selected={props.active}
       data-active={props.active ? "" : undefined}
       onMouseMove={(event) => {

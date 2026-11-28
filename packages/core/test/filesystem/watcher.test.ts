@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { ConfigProvider, Deferred, Duration, Effect, Fiber, Layer, Option, Stream } from "effect"
@@ -9,13 +9,27 @@ import { LayerNode } from "@arforge-ai/core/effect/layer-node"
 import { EventV2 } from "@arforge-ai/core/event"
 import { FSUtil } from "@arforge-ai/core/fs-util"
 import { Watcher } from "@arforge-ai/core/filesystem/watcher"
+import { windowsIgnored } from "@arforge-ai/core/filesystem/windows-watcher"
 import { Location } from "@arforge-ai/core/location"
 import { AbsolutePath } from "@arforge-ai/core/schema"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
-const describeWatcher = Watcher.hasNativeBinding() && !process.env.CI ? describe : describe.skip
+const describeWatcher = Watcher.available() && !process.env.CI ? describe : describe.skip
+
+test("Windows watcher ignores matching descendants without matching the workspace's parent names", () => {
+  const root = path.resolve("temp", "owned-workspace")
+  const ignored = windowsIgnored(root, ["node_modules", "**/*.log", "**/tmp/**", path.join(root, "private [cache]")])
+  expect(ignored(root)).toBe(false)
+  expect(ignored(path.join(root, "README.md"))).toBe(false)
+  expect(ignored(path.join(root, "NODE_MODULES", "package", "index.js"))).toBe(true)
+  expect(ignored(path.join(root, "nested", "DEBUG.LOG"))).toBe(true)
+  expect(ignored(path.join(root, "nested", "TMP"))).toBe(true)
+  expect(ignored(path.join(root, "nested", "tmp", "data.json"))).toBe(true)
+  expect(ignored(path.join(root, "private [cache]", "contents.json"))).toBe(true)
+  expect(ignored(path.join(root, "private [cache]-example", "contents.json"))).toBe(false)
+})
 
 type WatcherEvent = { file: string; event: "add" | "change" | "unlink" }
 

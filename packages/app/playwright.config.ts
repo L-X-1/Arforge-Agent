@@ -10,6 +10,7 @@ const workers = Number(process.env.PLAYWRIGHT_WORKERS ?? (process.env.CI ? 5 : 0
 const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: "**/*.spec.ts",
   testIgnore: process.env.ARFORGE_PERFORMANCE === "1" ? "performance/**/*.test.ts" : "performance/**",
   outputDir: "./e2e/test-results",
   timeout: 60_000,

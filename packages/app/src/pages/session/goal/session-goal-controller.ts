@@ -2,6 +2,7 @@ import { createQuery, skipToken } from "@tanstack/solid-query"
 import { createEffect, createMemo, createSignal, on, type Accessor } from "solid-js"
 import { useServerSDK } from "@/context/server-sdk"
 import type { PromptInputGoalControl } from "@/components/prompt-input/contracts"
+import { publicErrorMessage } from "@/utils/public-error"
 import type { OperationsApi } from "@/utils/server"
 import { showToast } from "@/utils/toast"
 import { useSessionGoalText } from "./session-goal-text"
@@ -57,10 +58,9 @@ export function createSessionGoalController(input: { sessionID: Accessor<string 
 
   const api = () => serverSDK().operationsApi.goals
   const fail = (error: unknown) => {
-    const description = error instanceof Error ? error.message : String(error)
     showToast({
       title: text().toastFailed,
-      description,
+      description: publicErrorMessage(error),
     })
   }
 

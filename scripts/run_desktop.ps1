@@ -33,13 +33,12 @@ if (!(Test-Path -LiteralPath $desktopPackage -PathType Leaf)) {
   throw "Unified Electron Desktop package was not found: $desktopPackage"
 }
 
-$electronPackage = Get-ChildItem -LiteralPath (Join-Path $root "node_modules\.bun") -Directory -Filter "electron@42.3.3*" |
-  Sort-Object Name |
-  Select-Object -First 1
-if ($null -eq $electronPackage) {
-  throw "Electron 42.3.3 is not installed in the target workspace. Run the target-owned Bun install first."
+$desktopDirectory = Split-Path -Parent $desktopPackage
+$electronManifest = & $bun --no-env-file -e "process.stdout.write(require.resolve('electron/package.json', { paths: [process.argv[1]] }))" $desktopDirectory
+if ($LASTEXITCODE -ne 0 -or !$electronManifest) {
+  throw "The desktop workspace Electron dependency is unavailable. Run the target-owned Bun install first."
 }
-$electronRoot = Join-Path $electronPackage.FullName "node_modules\electron"
+$electronRoot = Split-Path -Parent $electronManifest
 $electronName = (Get-Content -Raw -LiteralPath (Join-Path $electronRoot "path.txt")).Trim()
 $electron = Join-Path (Join-Path $electronRoot "dist") $electronName
 if ([string]::IsNullOrWhiteSpace($electronName) -or !(Test-Path -LiteralPath $electron -PathType Leaf)) {

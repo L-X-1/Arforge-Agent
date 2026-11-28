@@ -95,6 +95,63 @@ export const TeamHandler = HttpApiBuilder.group(Api, "server.team", (handlers) =
           yield* mapErrors(teams.delete(ctx.params))
           return HttpApiSchema.NoContent.make()
         }),
+      )
+      .handle(
+        "team.deleteExact",
+        Effect.fn(function* (ctx) {
+          const teams = yield* TeamV2.Service
+          yield* mapErrors(teams.delete({
+            sessionID: ctx.params.sessionID,
+            expected: { id: ctx.params.teamID, revision: ctx.payload.expectedRevision },
+          }))
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "team.messageSendExact",
+        Effect.fn(function* (ctx) {
+          const teams = yield* TeamV2.Service
+          return { data: yield* mapErrors(teams.sendMessage({
+            sessionID: ctx.params.sessionID,
+            expectedTeamID: ctx.params.teamID,
+            ...ctx.payload,
+          })) }
+        }),
+      )
+      .handle(
+        "team.memberAddExact",
+        Effect.fn(function* (ctx) {
+          const teams = yield* TeamV2.Service
+          return { data: yield* mapErrors(teams.addMember({
+            sessionID: ctx.params.sessionID,
+            name: ctx.payload.memberName,
+            agentID: ctx.payload.agentID,
+            expectedTeamID: ctx.params.teamID,
+          })) }
+        }),
+      )
+      .handle(
+        "team.shutdownRequestExact",
+        Effect.fn(function* (ctx) {
+          const teams = yield* TeamV2.Service
+          return { data: yield* mapErrors(teams.requestShutdown({
+            sessionID: ctx.params.sessionID,
+            member: ctx.params.memberName,
+            reason: ctx.payload.reason,
+            expected: { id: ctx.params.teamID, revision: ctx.payload.expectedRevision },
+          })) }
+        }),
+      )
+      .handle(
+        "team.memberRemoveExact",
+        Effect.fn(function* (ctx) {
+          const teams = yield* TeamV2.Service
+          return { data: yield* mapErrors(teams.removeMember({
+            sessionID: ctx.params.sessionID,
+            member: ctx.params.memberName,
+            expected: { id: ctx.params.teamID, revision: ctx.payload.expectedRevision },
+          })) }
+        }),
       ),
 )
 

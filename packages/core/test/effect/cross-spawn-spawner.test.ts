@@ -7,6 +7,7 @@ import type * as PlatformError from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@arforge-ai/core/cross-spawn-spawner"
 import { LayerNode } from "@arforge-ai/core/effect/layer-node"
+import * as Shell from "@arforge-ai/core/shell"
 import { testEffect } from "../lib/effect"
 
 const live = LayerNode.compile(CrossSpawnSpawner.node)
@@ -61,7 +62,36 @@ async function gone(pid: number, timeout = 5_000) {
 
 describe("cross-spawn spawner", () => {
   describe("basic spawning", () => {
-    fx.effect(
+    if (process.platform === "win32") {
+      fx.live(
+        "captures cmd quoted executable path and arguments",
+        Effect.gen(function* () {
+          const shell = Shell.preferred("cmd.exe")
+          const command = `"${process.execPath}" -e "process.stdout.write('space & quoted output')"`
+          const handle = yield* ChildProcess.make(shell, Shell.args(shell, command, process.cwd()), {
+            stdin: "ignore",
+          })
+          expect(yield* decodeByteStream(handle.all)).toBe("space & quoted output")
+          expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+        }),
+      )
+
+      fx.live(
+        "captures cmd quoted command output and nonzero exit",
+        Effect.gen(function* () {
+          const shell = Shell.preferred("cmd.exe")
+          const command = `node -e "process.stdout.write('cmd-output');process.exit(17)"`
+          const handle = yield* ChildProcess.make(shell, Shell.args(shell, command, process.cwd()), {
+            stdin: "ignore",
+          })
+          const output = yield* decodeByteStream(handle.all)
+          expect(output).toBe("cmd-output")
+          expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(17))
+        }),
+      )
+    }
+
+    fx.live(
       "captures stdout",
       Effect.gen(function* () {
         const out = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
@@ -71,7 +101,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "captures multiple lines",
       Effect.gen(function* () {
         const handle = yield* js('console.log("line1"); console.log("line2"); console.log("line3")')
@@ -80,7 +110,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "returns exit code",
       Effect.gen(function* () {
         const handle = yield* js("process.exit(0)")
@@ -89,7 +119,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "returns non-zero exit code",
       Effect.gen(function* () {
         const handle = yield* js("process.exit(42)")
@@ -100,7 +130,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("cwd option", () => {
-    fx.effect(
+    fx.live(
       "uses cwd when spawning commands",
       Effect.gen(function* () {
         const tmp = yield* Effect.acquireRelease(
@@ -116,7 +146,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "fails for invalid cwd",
       Effect.gen(function* () {
         const exit = yield* Effect.exit(
@@ -130,7 +160,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("env option", () => {
-    fx.effect(
+    fx.live(
       "passes environment variables with extendEnv",
       Effect.gen(function* () {
         const handle = yield* js('process.stdout.write(process.env.TEST_VAR ?? "")', {
@@ -142,7 +172,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "passes multiple environment variables",
       Effect.gen(function* () {
         const handle = yield* js(
@@ -156,10 +186,34 @@ describe("cross-spawn spawner", () => {
         expect(out).toBe("one-two-three")
       }),
     )
+
+    fx.live(
+      "never exposes Arforge control-plane secrets to child processes",
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const previous = process.env.ARFORGE_SECRET_MASTER_KEY
+          process.env.ARFORGE_SECRET_MASTER_KEY = "must-not-reach-child"
+          return previous
+        }),
+        () =>
+          Effect.gen(function* () {
+            const handle = yield* js('process.stdout.write(process.env.ARFORGE_SECRET_MASTER_KEY ?? "redacted")', {
+              env: { ARFORGE_SECRET_MASTER_KEY: "explicit-value-must-also-be-redacted" },
+              extendEnv: true,
+            })
+            expect(yield* decodeByteStream(handle.stdout)).toBe("redacted")
+          }),
+        (previous) =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.ARFORGE_SECRET_MASTER_KEY
+            else process.env.ARFORGE_SECRET_MASTER_KEY = previous
+          }),
+      ),
+    )
   })
 
   describe("stderr", () => {
-    fx.effect(
+    fx.live(
       "captures stderr output",
       Effect.gen(function* () {
         const handle = yield* js('process.stderr.write("error message")')
@@ -168,7 +222,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "captures both stdout and stderr",
       Effect.gen(function* () {
         const handle = yield* js(
@@ -192,7 +246,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("combined output (all)", () => {
-    fx.effect(
+    fx.live(
       "captures stdout via .all when no stderr",
       Effect.gen(function* () {
         const handle = yield* js('process.stdout.write("hello from stdout")')
@@ -201,7 +255,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "captures stderr via .all when no stdout",
       Effect.gen(function* () {
         const handle = yield* js('process.stderr.write("hello from stderr")')
@@ -212,7 +266,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("stdin", () => {
-    fx.effect(
+    fx.live(
       "allows providing standard input to a command",
       Effect.gen(function* () {
         const input = "a b c"
@@ -229,7 +283,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("process control", () => {
-    fx.effect(
+    fx.live(
       "kills a running process",
       Effect.gen(function* () {
         const exit = yield* Effect.exit(
@@ -243,7 +297,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "kills a child when scope exits",
       Effect.gen(function* () {
         const pid = yield* Effect.scoped(
@@ -257,7 +311,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "forceKillAfter escalates for stubborn processes",
       Effect.gen(function* () {
         if (process.platform === "win32") return
@@ -276,7 +330,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "isRunning reflects process state",
       Effect.gen(function* () {
         const handle = yield* js('process.stdout.write("done")')
@@ -288,7 +342,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("error handling", () => {
-    fx.effect(
+    fx.live(
       "fails for invalid command",
       Effect.gen(function* () {
         const exit = yield* Effect.exit(
@@ -303,7 +357,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("pipeline", () => {
-    fx.effect(
+    fx.live(
       "pipes stdout of one command to stdin of another",
       Effect.gen(function* () {
         const handle = yield* js('process.stdout.write("hello world")').pipe(
@@ -319,7 +373,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "three-stage pipeline",
       Effect.gen(function* () {
         const handle = yield* js('process.stdout.write("hello world")').pipe(
@@ -340,7 +394,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "pipes stderr with { from: 'stderr' }",
       Effect.gen(function* () {
         const handle = yield* js('process.stderr.write("error")').pipe(
@@ -357,7 +411,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "pipes combined output with { from: 'all' }",
       Effect.gen(function* () {
         const handle = yield* js('process.stdout.write("stdout\\n"); process.stderr.write("stderr\\n")').pipe(
@@ -377,7 +431,7 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("Windows-specific", () => {
-    fx.effect(
+    fx.live(
       "uses shell routing on Windows",
       Effect.gen(function* () {
         if (process.platform !== "win32") return
@@ -395,7 +449,7 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
-    fx.effect(
+    fx.live(
       "runs cmd scripts with spaces on Windows without shell",
       Effect.gen(function* () {
         if (process.platform !== "win32") return

@@ -28,12 +28,11 @@ function abs(input: string) {
 const gitWorktree = ProjectCopy.StrategyID.make("git_worktree")
 
 async function initRepo(directory: string) {
-  await $`git init`.cwd(directory).quiet()
+  await $`git init --template=`.cwd(directory).quiet()
   await $`git config core.fsmonitor false`.cwd(directory).quiet()
-  await $`git config commit.gpgsign false`.cwd(directory).quiet()
-  await $`git config user.email test@arforge.test`.cwd(directory).quiet()
-  await $`git config user.name Test`.cwd(directory).quiet()
-  await $`git commit --allow-empty -m root`.cwd(directory).quiet()
+  await $`git -c commit.gpgsign=false -c user.email=test@arforge.test -c user.name=Test commit --allow-empty -m root`
+    .cwd(directory)
+    .quiet()
 }
 
 function setup() {

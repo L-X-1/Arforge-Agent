@@ -63,6 +63,92 @@ const setup = Effect.gen(function* () {
 })
 
 describe("Team", () => {
+  it.effect("applies member actions only to the team and revision selected by the caller", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const teams = yield* TeamV2.Service
+      const member = TeamV2.CollaboratorName.make("reviewer")
+      const name = TeamV2.Name.make("Same team")
+      const initial = yield* teams.create({ sessionID: sessionA, name })
+      yield* teams.delete({ sessionID: sessionA, expected: initial })
+      const current = yield* teams.create({ sessionID: sessionA, name })
+      const add = { sessionID: sessionA, name: member, agentID: coder }
+      const action = { sessionID: sessionA, member }
+
+      expect(yield* Effect.flip(teams.addMember({ ...add, expectedTeamID: initial.id }))).toBeInstanceOf(TeamV2.InvalidStateError)
+      expect((yield* teams.get(sessionA)).memberCount).toBe(0)
+      yield* teams.addMember({ ...add, expectedTeamID: current.id })
+      const active = yield* teams.get(sessionA)
+      expect(yield* Effect.flip(teams.requestShutdown({
+        ...action, expected: { id: initial.id, revision: active.revision },
+      }))).toBeInstanceOf(TeamV2.InvalidStateError)
+      expect(yield* teams.get(sessionA)).toEqual(active)
+
+      const stop = Effect.gen(function* () {
+        const expected = yield* teams.get(sessionA)
+        const requested = yield* teams.requestShutdown({ ...action, expected })
+        yield* teams.respondShutdown({ sessionID: sessionA, shutdownID: requested.id, actor: member, approve: true })
+        return yield* teams.get(sessionA)
+      })
+      const stopped = yield* stop
+      yield* teams.removeMember({ ...action, expected: stopped })
+      yield* teams.addMember({ ...add, expectedTeamID: current.id })
+      const replacement = yield* stop
+      expect(replacement.id).toBe(stopped.id)
+      expect(yield* Effect.flip(teams.removeMember({ ...action, expected: stopped }))).toBeInstanceOf(TeamV2.InvalidStateError)
+      expect(yield* Effect.flip(teams.removeMember({
+        ...action, expected: { id: initial.id, revision: replacement.revision },
+      }))).toBeInstanceOf(TeamV2.InvalidStateError)
+      expect(yield* teams.get(sessionA)).toEqual(replacement)
+      expect((yield* teams.removeMember({ ...action, expected: replacement })).status).toBe("stopped")
+      expect((yield* teams.get(sessionA)).memberCount).toBe(0)
+    }),
+  )
+
+  it.effect("does not deliver a draft addressed to a replaced team", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const teams = yield* TeamV2.Service
+      const name = TeamV2.Name.make("Shared team name")
+      const original = yield* teams.create({ sessionID: sessionA, name })
+      yield* teams.delete({ sessionID: sessionA, expected: original })
+      const replacement = yield* teams.create({ sessionID: sessionA, name })
+      const message = TeamV2.MessageText.make("A draft prepared before the replacement")
+      const stale = yield* Effect.flip(teams.sendMessage({ sessionID: sessionA, expectedTeamID: original.id, recipient: "*", message }))
+      expect(stale).toBeInstanceOf(TeamV2.InvalidStateError)
+      expect((yield* teams.get(sessionA)).messageCount).toBe(0)
+      const sent = yield* teams.sendMessage({ sessionID: sessionA, expectedTeamID: replacement.id, recipient: "*", message })
+      expect(sent.teamID).toBe(replacement.id)
+      expect((yield* teams.get(sessionA)).messageCount).toBe(1)
+    }),
+  )
+
+  it.effect("only deletes the team and mailbox revision the user confirmed", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const teams = yield* TeamV2.Service
+      const name = TeamV2.Name.make("Same team name")
+      const original = yield* teams.create({ sessionID: sessionA, name })
+      expect(yield* teams.delete({ sessionID: sessionA, expected: original })).toBe(original.id)
+      const replacement = yield* teams.create({ sessionID: sessionA, name })
+      expect(replacement.id).not.toBe(original.id)
+      expect(replacement.revision).toBe(original.revision)
+      expect(yield* Effect.flip(teams.delete({ sessionID: sessionA, expected: original }))).toBeInstanceOf(
+        TeamV2.InvalidStateError,
+      )
+      expect((yield* teams.get(sessionA)).id).toBe(replacement.id)
+
+      yield* teams.sendMessage({ sessionID: sessionA, recipient: "*", message: TeamV2.MessageText.make("Saved note") })
+      expect(yield* Effect.flip(teams.delete({ sessionID: sessionA, expected: replacement }))).toBeInstanceOf(
+        TeamV2.InvalidStateError,
+      )
+      const current = yield* teams.get(sessionA)
+      expect(current).toMatchObject({ id: replacement.id, revision: replacement.revision + 1, messageCount: 1 })
+      expect(yield* teams.delete({ sessionID: sessionA, expected: current })).toBe(current.id)
+      expect(yield* Effect.flip(teams.get(sessionA))).toBeInstanceOf(TeamV2.NotFoundError)
+    }),
+  )
+
   it.effect("owns one durable bounded team and binds unique subagent roles", () =>
     Effect.gen(function* () {
       yield* setup

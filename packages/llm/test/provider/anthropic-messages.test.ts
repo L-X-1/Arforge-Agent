@@ -57,6 +57,16 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("uses the required protocol default for unknown model output metadata", () =>
+    Effect.gen(function* () {
+      const unknown = AnthropicMessages.route.with({ limits: { context: 0, output: 0 } }).model({ id: "owned-model" })
+      const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(
+        LLM.request({ model: unknown, prompt: "Say hello." }),
+      )
+      expect(prepared.body.max_tokens).toBe(4096)
+    }),
+  )
+
   it.effect("lowers chronological system updates natively for Claude Opus 4.8 with cache hints", () =>
     Effect.gen(function* () {
       const prepared = yield* LLMClient.prepare<AnthropicMessages.AnthropicMessagesBody>(

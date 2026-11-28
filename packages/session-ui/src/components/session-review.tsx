@@ -94,6 +94,7 @@ function list(value: unknown): ReviewDiff[] {
 export interface SessionReviewProps {
   title?: JSX.Element
   empty?: JSX.Element
+  notice?: JSX.Element
   split?: boolean
   diffStyle?: SessionReviewDiffStyle
   onDiffStyleChange?: (diffStyle: SessionReviewDiffStyle) => void
@@ -373,6 +374,7 @@ export const SessionReview = (props: SessionReviewProps) => {
         </div>
       </div>
 
+      {props.notice}
       <ScrollView
         data-slot="session-review-scroll"
         viewportRef={(el) => {

@@ -7,9 +7,8 @@ import { Database } from "../database/database"
 import { makeGlobalNode } from "../effect/app-node"
 import { SessionSchema } from "../session/schema"
 import { ScheduledPromptTable, SessionTable } from "../session/sql"
-import { CronSchedule } from "./cron"
+import { Lifetime, jitter, requireOccurrence, validateTimezone } from "./timing"
 
-const Lifetime = 7 * 24 * 60 * 60 * 1_000
 const MaximumPerSession = 64
 
 export class AccessError extends Schema.TaggedErrorClass<AccessError>()("ScheduledPrompt.TriggerAccessError", {
@@ -27,6 +26,7 @@ export interface Interface {
     readonly sessionID: SessionSchema.ID
     readonly name: ScheduledPrompt.Name
     readonly cron: ScheduledPrompt.Cron
+    readonly timezone?: ScheduledPrompt.Timezone
     readonly prompt: ScheduledPrompt.Prompt
     readonly recurring: boolean
     readonly durable: boolean
@@ -37,6 +37,8 @@ export interface Interface {
     readonly scheduleID: ScheduledPrompt.ID
     readonly name?: ScheduledPrompt.Name
     readonly cron?: ScheduledPrompt.Cron
+    readonly timezone?: ScheduledPrompt.Timezone
+    readonly expectedRevision?: number
     readonly prompt?: ScheduledPrompt.Prompt
     readonly recurring?: boolean
     readonly enabled?: boolean
@@ -103,7 +105,7 @@ const layer = Layer.effect(
       const now = Date.now()
       const id = ScheduledPrompt.ID.create()
       const expires = now + Lifetime
-      const nextRun = yield* nextRunEffect(input.cron, now, id, expires)
+      const nextRun = yield* nextRunEffect(input.cron, now, id, expires, input.timezone)
       const row = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
@@ -127,6 +129,7 @@ const layer = Layer.effect(
                 session_id: input.sessionID,
                 name: input.name,
                 cron: input.cron,
+                timezone: input.timezone,
                 prompt: input.prompt,
                 recurring: input.recurring,
                 durable: input.durable,
@@ -147,6 +150,8 @@ const layer = Layer.effect(
 
     const update: Interface["update"] = Effect.fn("ScheduledPromptTriggerAccess.update")(function* (input) {
       const current = yield* lookup(input)
+      if (input.expectedRevision !== undefined && input.expectedRevision !== current.revision)
+        return yield* access("STALE_REVISION", "scheduled prompt changed concurrently")
       if (["running", "completed", "expired"].includes(current.status))
         return yield* access("INVALID_STATE", `scheduled prompt cannot be updated while ${current.status}`)
       if (input.name !== undefined && input.name !== current.name) {
@@ -161,20 +166,22 @@ const layer = Layer.effect(
       const now = Date.now()
       const enabled = input.enabled ?? current.enabled
       const cron = input.cron ?? current.cron
-      const recalculate = input.cron !== undefined || input.recurring !== undefined || input.enabled === true
+      const timezone = input.timezone ?? current.timezone ?? undefined
+      const recalculate = input.cron !== undefined || input.timezone !== undefined || input.recurring !== undefined || input.enabled === true
       const nextRun = recalculate
-        ? yield* nextRunEffect(cron, now, current.id, current.expires)
+        ? yield* nextRunEffect(cron, now, current.id, current.expires, timezone)
         : current.next_run
       const updated = yield* db
         .update(ScheduledPromptTable)
         .set({
           name: input.name,
           cron: input.cron,
+          timezone: input.timezone,
           prompt: input.prompt,
           recurring: input.recurring,
           enabled,
           status: enabled ? "scheduled" : current.status,
-          next_run: enabled ? nextRun : current.next_run,
+          next_run: nextRun,
           last_error: "",
           revision: current.revision + 1,
         })
@@ -183,6 +190,7 @@ const layer = Layer.effect(
             eq(ScheduledPromptTable.id, input.scheduleID),
             eq(ScheduledPromptTable.session_id, input.sessionID),
             eq(ScheduledPromptTable.revision, current.revision),
+            eq(ScheduledPromptTable.status, current.status),
           ),
         )
         .returning()
@@ -204,6 +212,7 @@ function fromRow(row: typeof ScheduledPromptTable.$inferSelect): ScheduledPrompt
     sessionID: row.session_id,
     name: row.name,
     cron: row.cron,
+    ...(row.timezone == null ? {} : { timezone: row.timezone }),
     prompt: row.prompt,
     recurring: row.recurring,
     durable: row.durable,
@@ -221,28 +230,22 @@ function fromRow(row: typeof ScheduledPromptTable.$inferSelect): ScheduledPrompt
   })
 }
 
-function jitter(id: ScheduledPrompt.ID) {
-  let hash = 2166136261
-  for (const character of id) {
-    hash ^= character.charCodeAt(0)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0) % 30_000
-}
-
 function nextRunEffect(
   expression: ScheduledPrompt.Cron,
   after: number,
   id: ScheduledPrompt.ID,
   expires: number,
+  timezone: string | undefined,
 ) {
-  return Effect.try({
-    try: () => {
-      const value = CronSchedule.next(expression, after, expires) + jitter(id)
-      if (value > expires) throw new Error("outside lifetime")
-      return value
-    },
-    catch: () => new AccessError({ code: "INVALID_CRON", message: "invalid cron expression" }),
+  return Effect.gen(function* () {
+    yield* validateTimezone(timezone).pipe(
+      Effect.mapError(() => new AccessError({ code: "INVALID_TIMEZONE", message: "Invalid IANA time zone." })),
+    )
+    const offset = jitter(id)
+    const next = yield* requireOccurrence(expression, after, expires - offset, timezone).pipe(
+      Effect.mapError((error) => new AccessError({ code: "INVALID_CRON", message: error.message })),
+    )
+    return next + offset
   })
 }
 

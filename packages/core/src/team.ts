@@ -5,6 +5,7 @@ import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { AgentV2 } from "./agent"
 import { Database } from "./database/database"
+import { usesPostgres } from "./database/dialect"
 import { makeLocationNode } from "./effect/app-node"
 import { EventV2 } from "./event"
 import { SessionSchema } from "./session/schema"
@@ -136,12 +137,13 @@ export interface Interface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<Info, NotFoundError>
   readonly addMember: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly expectedTeamID?: ID
     readonly name: CollaboratorName
     readonly agentID: AgentV2.ID
     readonly actor?: MemberName
   }) => Effect.Effect<
     Member,
-    AccessDeniedError | InvalidRoleError | LimitError | MemberExistsError | NotFoundError | RoleInUseError
+    AccessDeniedError | InvalidRoleError | InvalidStateError | LimitError | MemberExistsError | NotFoundError | RoleInUseError
   >
   readonly resolveActor: (input: {
     readonly sessionID: SessionSchema.ID
@@ -149,6 +151,7 @@ export interface Interface {
   }) => Effect.Effect<MemberName, AccessDeniedError | NotFoundError>
   readonly sendMessage: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly expectedTeamID?: ID
     readonly recipient: string
     readonly message: MessageText
     readonly summary?: Summary
@@ -156,7 +159,7 @@ export interface Interface {
     readonly actor?: MemberName
   }) => Effect.Effect<
     Message,
-    InvalidRecipientError | MemberNotFoundError | MemberStoppedError | NotFoundError
+    InvalidRecipientError | InvalidStateError | MemberNotFoundError | MemberStoppedError | NotFoundError
   >
   readonly listMessages: (input: {
     readonly sessionID: SessionSchema.ID
@@ -166,6 +169,7 @@ export interface Interface {
   }) => Effect.Effect<Inbox, MemberNotFoundError | NotFoundError>
   readonly requestShutdown: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly expected?: Pick<Info, "id" | "revision">
     readonly member: CollaboratorName
     readonly reason?: ShutdownReason
     readonly actor?: MemberName
@@ -185,12 +189,14 @@ export interface Interface {
   >
   readonly removeMember: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly expected?: Pick<Info, "id" | "revision">
     readonly member: CollaboratorName
     readonly actor?: MemberName
   }) => Effect.Effect<Member, AccessDeniedError | InvalidStateError | MemberNotFoundError | NotFoundError>
   readonly delete: (input: {
     readonly sessionID: SessionSchema.ID
     readonly actor?: MemberName
+    readonly expected?: Pick<Info, "id" | "revision">
   }) => Effect.Effect<ID, AccessDeniedError | InvalidStateError | NotFoundError>
 }
 
@@ -238,6 +244,7 @@ const layer = Layer.effect(
       yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const existing = yield* tx
               .select({ id: TeamTable.id })
               .from(TeamTable)
@@ -267,12 +274,7 @@ const layer = Layer.effect(
       return team
     })
 
-    const addMember = Effect.fn("Team.addMember")(function* (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly name: CollaboratorName
-      readonly agentID: AgentV2.ID
-      readonly actor?: MemberName
-    }) {
+    const addMember = Effect.fn("Team.addMember")(function* (input: Parameters<Interface["addMember"]>[0]) {
       yield* requireLead(input.actor ?? Lead, "add member")
       const role = yield* agents.get(input.agentID)
       if (!role || role.mode !== "subagent") return yield* new InvalidRoleError({ agentID: input.agentID })
@@ -282,7 +284,9 @@ const layer = Layer.effect(
       const row = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const team = yield* findTeamRow(tx, input.sessionID)
+            yield* checkMemberTeam(team, input.expectedTeamID, "add member")
             const members = yield* tx.select().from(TeamMemberTable).where(eq(TeamMemberTable.team_id, team.id)).all()
             if (members.length - 1 >= MaximumMembers)
               return yield* new LimitError({ sessionID: input.sessionID, limit: MaximumMembers })
@@ -336,14 +340,7 @@ const layer = Layer.effect(
       return member.name
     })
 
-    const sendMessage = Effect.fn("Team.sendMessage")(function* (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly recipient: string
-      readonly message: MessageText
-      readonly summary?: Summary
-      readonly kind?: "info" | "request" | "result" | "alert"
-      readonly actor?: MemberName
-    }) {
+    const sendMessage = Effect.fn("Team.sendMessage")(function* (input: Parameters<Interface["sendMessage"]>[0]) {
       const actor = input.actor ?? Lead
       const kind = input.kind ?? "info"
       if (!PublicMessageKinds.has(kind))
@@ -353,7 +350,13 @@ const layer = Layer.effect(
       const persisted = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const team = yield* findTeamRow(tx, input.sessionID)
+            if (input.expectedTeamID !== undefined && input.expectedTeamID !== team.id)
+              return yield* new InvalidStateError({
+                action: "send team message",
+                message: "The selected team was replaced. Refresh the team and review the recipient before sending.",
+              })
             const members = yield* tx.select().from(TeamMemberTable).where(eq(TeamMemberTable.team_id, team.id)).all()
             const sender = findMember(members, actor)
             if (!sender) return yield* new MemberNotFoundError({ sessionID: input.sessionID, member: actor })
@@ -402,51 +405,47 @@ const layer = Layer.effect(
       const actor = input.actor ?? Lead
       const after = Math.max(0, Math.trunc(input.afterSequence ?? 0))
       const limit = Math.max(1, Math.min(100, Math.trunc(input.limit ?? 50)))
-      const team = yield* findTeamRow(db, input.sessionID)
-      const members = yield* db
-        .select()
-        .from(TeamMemberTable)
-        .where(eq(TeamMemberTable.team_id, team.id))
-        .all()
-        .pipe(Effect.orDie)
-      const member = findMember(members, actor)
-      if (!member) return yield* new MemberNotFoundError({ sessionID: input.sessionID, member: actor })
-      const rows = yield* db
-        .select()
-        .from(TeamMessageTable)
-        .where(and(eq(TeamMessageTable.team_id, team.id), gt(TeamMessageTable.sequence, after)))
-        .orderBy(asc(TeamMessageTable.sequence))
-        .all()
-        .pipe(Effect.orDie)
-      const messages = rows
-        .filter(
-          (row) =>
-            row.recipient.toLowerCase() === member.name_key ||
-            (row.recipient === "*" && row.recipients.some((recipient) => recipient.toLowerCase() === member.name_key)),
-        )
-        .slice(0, limit)
-        .map(messageInfo)
-      return Inbox.make({
-        teamID: team.id,
-        member: member.name,
-        messages,
-        count: messages.length,
-        lastSequence: messages.at(-1)?.sequence ?? after,
-      })
+      return yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockMutation(tx, input.sessionID)
+          const team = yield* findTeamRow(tx, input.sessionID)
+          const members = yield* tx.select().from(TeamMemberTable).where(eq(TeamMemberTable.team_id, team.id)).all()
+          const member = findMember(members, actor)
+          if (!member) return yield* new MemberNotFoundError({ sessionID: input.sessionID, member: actor })
+          const rows = yield* tx
+            .select()
+            .from(TeamMessageTable)
+            .where(and(eq(TeamMessageTable.team_id, team.id), gt(TeamMessageTable.sequence, after)))
+            .orderBy(asc(TeamMessageTable.sequence))
+            .all()
+          const messages = rows
+            .filter(
+              (row) =>
+                row.recipient.toLowerCase() === member.name_key ||
+                (row.recipient === "*" && row.recipients.some((recipient) => recipient.toLowerCase() === member.name_key)),
+            )
+            .slice(0, limit)
+            .map(messageInfo)
+          return Inbox.make({
+            teamID: team.id,
+            member: member.name,
+            messages,
+            count: messages.length,
+            lastSequence: messages.at(-1)?.sequence ?? after,
+          })
+        }),
+      ).pipe(databaseOrDie)
     })
 
-    const requestShutdown = Effect.fn("Team.requestShutdown")(function* (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly member: CollaboratorName
-      readonly reason?: ShutdownReason
-      readonly actor?: MemberName
-    }) {
+    const requestShutdown = Effect.fn("Team.requestShutdown")(function* (input: Parameters<Interface["requestShutdown"]>[0]) {
       yield* requireLead(input.actor ?? Lead, "request shutdown")
       const reason = ShutdownReason.make(redact(input.reason ?? ""))
       const persisted = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const team = yield* findTeamRow(tx, input.sessionID)
+            yield* checkMemberTeam(team, input.expected?.id, "request shutdown", input.expected?.revision)
             const members = yield* tx.select().from(TeamMemberTable).where(eq(TeamMemberTable.team_id, team.id)).all()
             const member = findMember(members, input.member)
             if (!member) return yield* new MemberNotFoundError({ sessionID: input.sessionID, member: input.member })
@@ -528,6 +527,7 @@ const layer = Layer.effect(
       const persisted = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const team = yield* findTeamRow(tx, input.sessionID)
             const member = yield* tx
               .select()
@@ -591,16 +591,14 @@ const layer = Layer.effect(
       return shutdownInfo(persisted.shutdown)
     })
 
-    const removeMember = Effect.fn("Team.removeMember")(function* (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly member: CollaboratorName
-      readonly actor?: MemberName
-    }) {
+    const removeMember = Effect.fn("Team.removeMember")(function* (input: Parameters<Interface["removeMember"]>[0]) {
       yield* requireLead(input.actor ?? Lead, "remove member")
       const removed = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const team = yield* findTeamRow(tx, input.sessionID)
+            yield* checkMemberTeam(team, input.expected?.id, "remove member", input.expected?.revision)
             const member = yield* tx
               .select()
               .from(TeamMemberTable)
@@ -630,15 +628,19 @@ const layer = Layer.effect(
       return memberInfo(removed)
     })
 
-    const remove = Effect.fn("Team.delete")(function* (input: {
-      readonly sessionID: SessionSchema.ID
-      readonly actor?: MemberName
-    }) {
+    const remove = Effect.fn("Team.delete")(function* (input: Parameters<Interface["delete"]>[0]) {
       yield* requireLead(input.actor ?? Lead, "delete team")
       const id = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
+            yield* lockMutation(tx, input.sessionID)
             const team = yield* findTeamRow(tx, input.sessionID)
+            const changed = () => new InvalidStateError({
+              action: "delete team",
+              message: "This team or its mailbox changed. Refresh the team and confirm the deletion again.",
+            })
+            const expected = input.expected
+            if (expected && (expected.id !== team.id || expected.revision !== team.revision)) return yield* changed()
             const active = yield* tx
               .select({ name: TeamMemberTable.name })
               .from(TeamMemberTable)
@@ -655,8 +657,12 @@ const layer = Layer.effect(
                 action: "delete team",
                 message: `Active members remain: ${active.map((member) => member.name).join(", ")}`,
               })
-            yield* tx.delete(TeamTable).where(eq(TeamTable.id, team.id)).run()
-            return team.id
+            const deleted = yield* tx.delete(TeamTable)
+              .where(and(eq(TeamTable.id, team.id), expected && eq(TeamTable.revision, expected.revision)))
+              .returning({ id: TeamTable.id })
+              .get()
+            if (!deleted) return yield* changed()
+            return deleted.id
           }),
         )
         .pipe(databaseOrDie)
@@ -712,7 +718,29 @@ function findMember(rows: ReadonlyArray<typeof TeamMemberTable.$inferSelect>, na
   return rows.find((member) => member.name_key === key)
 }
 
-function touchTeam(db: Pick<Database.Interface["db"], "update">, teamID: ID) {
+function checkMemberTeam(
+  team: Pick<Info, "id" | "revision">,
+  expectedTeamID: ID | undefined,
+  action: string,
+  expectedRevision?: number,
+) {
+  // Member names can be reused. A confirmation uses the team revision shown when it opened.
+  if (!expectedTeamID || (team.id === expectedTeamID && (expectedRevision === undefined || team.revision === expectedRevision)))
+    return Effect.void
+  return new InvalidStateError({
+    action,
+    message: "The selected team changed. Refresh its members before trying again.",
+  })
+}
+
+export function lockMutation(db: Database.Transaction, sessionID: SessionSchema.ID) {
+  // Team deletion cascades through member and mailbox rows. Lock before touching either side.
+  return usesPostgres
+    ? db.run(sql`SELECT pg_advisory_xact_lock(hashtextextended('team:' || ${sessionID}::text, 0))`).pipe(Effect.orDie)
+    : Effect.void
+}
+
+export function touchTeam(db: Pick<Database.Interface["db"], "update">, teamID: ID) {
   return db
     .update(TeamTable)
     .set({

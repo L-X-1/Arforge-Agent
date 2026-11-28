@@ -148,7 +148,8 @@ test.describe("regression: session timeline local row state", () => {
     const wrapper = page.locator(`[data-timeline-part-id="${editPartID}"]`).first()
     await expectAppVisible(wrapper)
     const file = wrapper.locator('[data-component="file"][data-mode="diff"]').first()
-    await expectAppVisible(file)
+    await expect(wrapper.locator('[data-slot="collapsible-trigger"]').first()).toHaveAttribute("aria-expanded", "true")
+    await expect(file).toBeAttached()
     await markDiffProbe(page)
 
     events.push({

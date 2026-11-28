@@ -1,11 +1,15 @@
 import { describe, expect } from "bun:test"
-import { DateTime, Effect, Fiber, Layer, Stream } from "effect"
+import { DateTime, Effect, Fiber, Layer, LayerMap, Stream } from "effect"
 import { eq } from "drizzle-orm"
 import { Database } from "@arforge-ai/core/database/database"
 import { AppNodeBuilder } from "@arforge-ai/core/effect/app-node-builder"
+import { AgentV2 } from "@arforge-ai/core/agent"
 import { LayerNode } from "@arforge-ai/core/effect/layer-node"
+import { LocationServiceMap } from "@arforge-ai/core/location-service-map"
+import type { LocationError, LocationServices } from "../src/location-services"
+import type { Location } from "@arforge-ai/core/location"
 import { EventV2 } from "@arforge-ai/core/event"
-import { EventTable } from "@arforge-ai/core/event/sql"
+import { EventSequenceTable, EventTable } from "@arforge-ai/core/event/sql"
 import { SessionEvent } from "@arforge-ai/core/session/event"
 import { Project } from "@arforge-ai/core/project"
 import { ModelV2 } from "@arforge-ai/core/model"
@@ -18,6 +22,7 @@ import { SessionMessage } from "@arforge-ai/core/session/message"
 import { SessionProjector } from "@arforge-ai/core/session/projector"
 import { SessionExecution } from "@arforge-ai/core/session/execution"
 import { SessionInput } from "@arforge-ai/core/session/input"
+import { EditRequestID } from "@arforge-ai/schema/session-input"
 import { SessionInputTable, SessionMessageTable, SessionTable } from "@arforge-ai/core/session/sql"
 import { SessionStore } from "@arforge-ai/core/session/store"
 import { testEffect } from "./lib/effect"
@@ -29,11 +34,13 @@ const activeSessions = new Set<SessionV2.ID>()
 const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
+    exclusive: () => Effect.die(new Error("Exclusive execution is not part of this fixture")),
     active: Effect.sync(() => new Set(activeSessions)),
     resume: (sessionID) =>
       Effect.sync(() => {
         executionCalls.push(sessionID)
       }),
+    resumeWith: () => Effect.void,
     interrupt: (sessionID) =>
       Effect.sync(() => {
         interruptCalls.push(sessionID)
@@ -42,12 +49,27 @@ const execution = Layer.succeed(
       Effect.sync(() => {
         wakeCalls.push(sessionID)
       }),
+    wakeAndWait: (sessionID) =>
+      Effect.sync(() => {
+        wakeCalls.push(sessionID)
+      }),
   }),
 )
+const recordingLocations = Layer.effect(LocationServiceMap.Service, Effect.gen(function* () {
+  const agents = Layer.effect(AgentV2.Service, AgentV2.Service.use((service) => Effect.gen(function* () {
+    yield* service.transform((draft) => {
+      draft.update(AgentV2.ID.make("build"), () => {})
+      draft.update(AgentV2.ID.make("review"), () => {})
+    })
+    return service
+  }))).pipe(Layer.provide(AgentV2.locationLayer))
+  const map = yield* LayerMap.make((_ref: Location.Ref) => agents)
+  return map as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, LocationError>
+}))
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, EventV2.node, SessionProjector.node, SessionStore.node, SessionV2.node]),
-    [[SessionExecution.node, execution]],
+    [[SessionExecution.node, execution], [LocationServiceMap.node, recordingLocations]],
   ),
 )
 const sessionID = SessionV2.ID.make("ses_prompt_test")
@@ -101,6 +123,357 @@ const eventCount = (type: string) =>
   )
 
 describe("SessionV2.prompt", () => {
+  it.effect("fences rewind continuations even when another turn is rewound to the same boundary", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const original = yield* session.prompt({ sessionID, prompt: { text: "Original" }, resume: false })
+      yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
+
+      const target = { sessionID, messageID: original.id, expectedDirectory: AbsolutePath.make("/project") }
+      const preview = yield* session.rewind.preview(target)
+      expect(preview.continuationSupported).toBe(true)
+      const first = yield* session.rewind.apply({
+        ...target,
+        expectedLastSequence: preview.expectedLastSequence,
+        expectedRevision: preview.expectedRevision,
+      })
+      const receipt = first.afterRewind!
+
+      yield* session.prompt({ sessionID, prompt: { text: "Intervening" }, resume: false })
+      yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
+      const checkpoint = { sessionID, checkpointID: first.checkpoint.id }
+      const rewindAgain = Effect.gen(function* () {
+        const current = yield* session.rewind.preview(checkpoint)
+        return yield* session.rewind.apply({
+          ...checkpoint,
+          expectedLastSequence: current.expectedLastSequence,
+          expectedRevision: current.expectedRevision,
+        })
+      })
+      const second = yield* rewindAgain
+      expect(second.lastSequence).toBe(first.lastSequence)
+      expect(second.afterRewind?.expectedRevision).not.toBe(receipt.expectedRevision)
+
+      wakeCalls.length = 0
+      const request = { sessionID, id: SessionMessage.ID.create(), prompt: { text: "Replacement" } }
+      const admissions = eventCount(EventV2.versionedType(SessionEvent.PromptAdmitted.type, 1))
+      const before = yield* admissions
+      const stale = yield* session.prompt({ ...request, afterRewind: receipt }).pipe(Effect.flip)
+      expect(stale).toMatchObject({ _tag: "Session.PromptConflictError", checkpointID: checkpoint.checkpointID })
+      expect(yield* admissions).toBe(before)
+      expect(yield* admitted(request.id)).toBeUndefined()
+      expect(wakeCalls).toEqual([])
+
+      const noOp = yield* rewindAgain
+      expect(noOp.rewoundMessages).toBe(0)
+      expect(noOp.afterRewind?.expectedRevision).not.toBe(second.afterRewind?.expectedRevision)
+      const replacement = { ...request, afterRewind: noOp.afterRewind! }
+      const command = yield* session.prompt({
+        ...replacement,
+        prompt: { text: "", command: { name: "test-command", arguments: "" } },
+      }).pipe(Effect.flip)
+      expect(command).toMatchObject({ _tag: "SessionExecution.OperationError", reason: "invalid" })
+      expect(yield* admissions).toBe(before)
+
+      const [firstAdmission, repeatedAdmission] = yield* Effect.all(
+        [session.prompt(replacement), session.prompt(replacement)],
+        { concurrency: 2 },
+      )
+      expect(firstAdmission.id).toBe(request.id)
+      expect(repeatedAdmission).toEqual(firstAdmission)
+      expect(yield* session.prompt({ ...request, afterRewind: receipt })).toEqual(firstAdmission)
+      expect(yield* admissions).toBe(before + 1)
+    }),
+  )
+
+  it.effect("rejects a rewind continuation after a queue edit restores identical contents", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const original = yield* session.prompt({ sessionID, prompt: { text: "Original" }, resume: false })
+      yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
+      const queued = yield* session.prompt({
+        sessionID, delivery: "queue", prompt: { text: "Queue original" }, resume: false,
+      })
+
+      const target = { sessionID, messageID: original.id, expectedDirectory: AbsolutePath.make("/project") }
+      const preview = yield* session.rewind.preview(target)
+      const applied = yield* session.rewind.apply({
+        ...target,
+        expectedLastSequence: preview.expectedLastSequence,
+        expectedRevision: preview.expectedRevision,
+      })
+      const receipt = applied.afterRewind!
+      const item = { sessionID, messageID: queued.id, expectedAdmittedSeq: queued.admittedSeq }
+      yield* session.promptQueue.update({ ...item, prompt: { text: "Edited" } })
+      yield* session.promptQueue.update({ ...item, prompt: { text: "Queue original" } })
+      expect(yield* session.promptQueue.list(sessionID)).toEqual([queued])
+
+      const id = SessionMessage.ID.create()
+      const stale = yield* session.prompt({
+        sessionID, id, prompt: { text: "Replacement" }, resume: false, afterRewind: receipt,
+      }).pipe(Effect.flip)
+      expect(stale).toMatchObject({ _tag: "Session.PromptConflictError", checkpointID: applied.checkpoint.id })
+      expect(yield* admitted(id)).toBeUndefined()
+    }),
+  )
+
+  it.effect("only one concurrent queued edit can replace the same reviewed content", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const queued = yield* session.prompt({ sessionID, prompt: { text: "Original" }, delivery: "queue", resume: false })
+      const sibling = yield* session.prompt({ sessionID, prompt: { text: "Second" }, delivery: "queue", resume: false })
+      const target = {
+        sessionID, messageID: queued.id, expectedAdmittedSeq: queued.admittedSeq,
+        expectedEditRevision: SessionInput.editRevision(queued.prompt)!,
+      }
+      const outcomes = yield* Effect.all(["One", "Two"].map((text) =>
+        SessionInput.updateQueued(db, events, { ...target, prompt: Prompt.make({ text }) }).pipe(Effect.exit),
+      ), { concurrency: "unbounded" })
+      expect(outcomes.filter((outcome) => outcome._tag === "Success")).toHaveLength(1)
+      const winner = outcomes.find((outcome) => outcome._tag === "Success")
+      if (winner?._tag !== "Success") throw new Error("No queue edit was committed")
+      expect(yield* session.promptQueue.list(sessionID)).toEqual([winner.value, sibling])
+      const rejected = yield* session.promptQueue.update({ ...target, prompt: { text: "Old editor" } }).pipe(Effect.flip)
+      expect(rejected).toBeInstanceOf(SessionInput.QueuedPromptChangedError)
+      const reviewed = yield* session.promptQueue.update({
+        ...target, expectedEditRevision: SessionInput.editRevision(winner.value.prompt), prompt: { text: "Reviewed" },
+      })
+      expect(reviewed.admittedSeq).toBe(queued.admittedSeq)
+      expect((yield* session.promptQueue.list(sessionID)).map((entry) => entry.prompt.text)).toEqual(["Reviewed", "Second"])
+    }),
+  )
+
+  it.effect("wakes an exact Guide retry after its original commit missed the wake", () =>
+    Effect.gen(function* () {
+      yield* setup
+      wakeCalls.length = 0
+      interruptCalls.length = 0
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const original = yield* session.prompt({
+        sessionID, delivery: "queue", resume: false,
+        prompt: {
+          text: "Guide this exact prompt",
+          files: [{ uri: "evidence://same", mime: "text/plain", resource: { server: "original", uri: "evidence://same" } }],
+          route: { agent: "build", model: { id: ModelV2.ID.make("selected"), providerID: ProviderV2.ID.make("test") } },
+        },
+      })
+      const input = {
+        sessionID, messageID: original.id, expectedAdmittedSeq: original.admittedSeq,
+        expectedEditRevision: SessionInput.editRevision(original.prompt)!,
+      }
+      const receipt = { ...input, action: "steer" as const }
+      expect(yield* session.promptQueue.mutationCommitted(receipt)).toBe(false)
+      const steered = yield* SessionInput.steerQueued(db, events, input)
+      expect(steered).toEqual({ ...original, delivery: "steer" })
+      expect(yield* session.promptQueue.mutationCommitted(receipt)).toBe(true)
+      expect(yield* session.promptQueue.mutationCommitted({ ...receipt, expectedEditRevision: "0".repeat(64) })).toBe(false)
+      expect(yield* session.promptQueue.mutationCommitted({ ...receipt, expectedAdmittedSeq: input.expectedAdmittedSeq + 1 })).toBe(false)
+      expect(yield* session.promptQueue.mutationCommitted({ ...receipt, action: "remove" })).toBe(false)
+      expect(wakeCalls).toEqual([])
+      expect(yield* session.promptQueue.steer(input)).toEqual(steered)
+      expect(wakeCalls).toEqual([sessionID])
+      yield* SessionInput.promoteSteers(db, events, sessionID, Number.MAX_SAFE_INTEGER)
+      expect(yield* session.promptQueue.mutationCommitted(receipt)).toBe(true)
+      expect((yield* session.promptQueue.steer(input)).promotedSeq).toBeDefined()
+      expect(wakeCalls).toEqual([sessionID])
+      expect(interruptCalls).toEqual([])
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptQueueSteered.type, 1))).toBe(1)
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.Prompted.type, 1))).toBe(1)
+    }),
+  )
+
+  for (const action of ["remove", "steer"] as const)
+    it.effect(`requires review of changed queued content before ${action}`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        wakeCalls.length = 0
+        const session = yield* SessionV2.Service
+        const queued = yield* session.prompt({
+          sessionID, prompt: { text: "Originally reviewed" }, delivery: "queue", resume: false,
+        })
+        const sibling = yield* session.prompt({
+          sessionID, prompt: { text: "Keep the sibling" }, delivery: "queue", resume: false,
+        })
+        const target = { sessionID, messageID: queued.id, expectedAdmittedSeq: queued.admittedSeq }
+        const stale = { ...target, expectedEditRevision: SessionInput.editRevision(queued.prompt) }
+        const edited = yield* session.promptQueue.update({ ...target, prompt: { text: "Changed by peer" } })
+        const event = action === "steer" ? SessionEvent.PromptQueueSteered : SessionEvent.PromptQueueRemoved
+        const eventType = EventV2.versionedType(event.type, 1)
+        const apply = (input: typeof stale) => action === "steer"
+          ? session.promptQueue.steer(input).pipe(Effect.asVoid)
+          : session.promptQueue.remove(input)
+        expect(yield* apply(stale).pipe(Effect.flip)).toBeInstanceOf(SessionInput.QueuedPromptChangedError)
+        expect(yield* session.promptQueue.list(sessionID)).toEqual([edited, sibling])
+        expect(yield* eventCount(eventType)).toBe(0)
+        expect(wakeCalls).toEqual([])
+        const reviewed = { ...target, expectedEditRevision: SessionInput.editRevision(edited.prompt) }
+        yield* apply(reviewed)
+        expect(yield* session.promptQueue.list(sessionID)).toEqual([sibling])
+        if (action === "steer") {
+          const resumed = yield* session.promptQueue.steer(reviewed)
+          expect(resumed.prompt.text).toBe("Changed by peer")
+          expect(yield* apply(stale).pipe(Effect.flip)).toBeInstanceOf(SessionInput.QueuedPromptChangedError)
+        }
+        expect(yield* eventCount(eventType)).toBe(1)
+      }),
+    )
+
+  for (const operation of ["edit", "remove"] as const)
+    it.effect(`rejects stale promotion without publishing its routes when a queue ${operation} wins`, () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* SessionV2.Service
+        const events = yield* EventV2.Service
+        const { db } = yield* Database.Service
+        const queued = yield* session.prompt({
+          sessionID, delivery: "queue", resume: false,
+          prompt: { text: "Old text", route: { agent: "build" } },
+        })
+        const selected = yield* db.select().from(SessionInputTable).where(eq(SessionInputTable.id, queued.id)).all().pipe(Effect.orDie)
+        const input = { sessionID, messageID: queued.id, expectedAdmittedSeq: queued.admittedSeq }
+        if (operation === "edit")
+          yield* session.promptQueue.update({ ...input, prompt: { text: "Edited text", route: { agent: "review" } } })
+        else yield* session.promptQueue.remove(input)
+        expect(yield* SessionInput.promoteSelected(db, events, sessionID, selected)).toBe(0)
+        expect(yield* eventCount(EventV2.versionedType(SessionEvent.AgentSwitched.type, 1))).toBe(0)
+        expect(yield* eventCount(EventV2.versionedType(SessionEvent.Prompted.type, 1))).toBe(0)
+        if (operation === "edit") {
+          const steered = yield* session.promptQueue.steer(input)
+          expect(steered.prompt).toMatchObject({ text: "Edited text", route: { agent: "review" } })
+          const retry = (text: string) => session.prompt({
+            sessionID, id: queued.id, delivery: "queue", resume: false,
+            prompt: { text, route: { agent: "build" } },
+          })
+          expect(yield* retry("Old text")).toEqual(steered)
+          expect((yield* retry("Different text").pipe(Effect.flip))._tag).toBe("Session.PromptConflictError")
+          expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptAdmitted.type, 1))).toBe(1)
+        } else {
+          expect((yield* session.promptQueue.steer(input).pipe(Effect.flip))._tag).toBe("SessionInput.QueuedPromptNotFoundError")
+        }
+      }),
+    )
+
+  it.effect("rejects queued resource retargeting without changing its row, sequence or events", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const { db } = yield* Database.Service
+      const id = SessionMessage.ID.create()
+      const first = yield* session.prompt({
+        sessionID,
+        id,
+        delivery: "queue",
+        resume: false,
+        prompt: {
+          text: "@manual",
+          files: [
+            { uri: "evidence://shared/manual", resource: { server: "server-A", uri: "evidence://shared/manual" } },
+          ],
+        },
+      })
+      const snapshot = Effect.all({
+        input: admitted(id),
+        revision: db
+          .select()
+          .from(EventSequenceTable)
+          .where(eq(EventSequenceTable.aggregate_id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+        events: db.select().from(EventTable).where(eq(EventTable.aggregate_id, sessionID)).all().pipe(Effect.orDie),
+      })
+      const before = yield* snapshot
+      const failure = yield* session.promptQueue
+        .update({
+          sessionID,
+          messageID: id,
+          expectedAdmittedSeq: first.admittedSeq,
+          prompt: {
+            text: "@manual",
+            files: [
+              { uri: "evidence://shared/manual", resource: { server: "server-B", uri: "evidence://other/private" } },
+            ],
+          },
+        })
+        .pipe(Effect.flip)
+      expect(failure).toMatchObject({ _tag: "SessionExecution.OperationError", reason: "invalid" })
+      expect(yield* snapshot).toEqual(before)
+    }),
+  )
+
+  it.effect("rejects a conflicting resource target before durable admission", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const failure = yield* session
+        .prompt({
+          sessionID,
+          id: messageID,
+          resume: false,
+          prompt: {
+            text: "@manual",
+            files: [
+              { uri: "evidence://displayed/manual", resource: { server: "server-B", uri: "evidence://other/private" } },
+            ],
+          },
+        })
+        .pipe(Effect.flip)
+      expect(failure).toMatchObject({ _tag: "SessionExecution.OperationError", reason: "invalid" })
+      expect(yield* admitted(messageID)).toBeUndefined()
+    }),
+  )
+  it.effect("retains exact MCP sources through durable queue, history replay and retry identity", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const uri = "evidence://shared/manual"
+      const prompt = Prompt.make({
+        text: "@manual @manual",
+        files: ["server-A", "server-B"].map((server) => ({ uri, mime: "text/plain", resource: { server, uri } })),
+        system: { text: "Retain request policy.", source: "request", scope: "turn" },
+        route: {
+          agent: "build",
+          model: {
+            id: ModelV2.ID.make("current"),
+            providerID: ProviderV2.ID.make("owned"),
+            variant: ModelV2.VariantID.make("high"),
+          },
+        },
+      })
+      const input = { sessionID, id: messageID, prompt, delivery: "queue" as const, resume: false }
+      const first = yield* session.prompt(input)
+      expect((yield* SessionInput.listQueued(db, sessionID))[0]?.prompt).toEqual(prompt)
+      expect(yield* session.prompt(input)).toEqual(first)
+      const conflicting = Prompt.make({
+        ...prompt,
+        files: prompt.files?.map((file) => ({ ...file, resource: { server: "server-C", uri } })),
+      })
+      expect(yield* session.prompt({ ...input, prompt: conflicting }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.PromptConflictError",
+      })
+      expect(yield* SessionInput.promoteNextQueued(db, events, sessionID)).toBe(true)
+      const messages = yield* session.messages({ sessionID })
+      const user = messages.find((message) => message.type === "user")
+      expect(user?.type === "user" ? Prompt.fromUserMessage(user) : undefined).toEqual(prompt)
+      expect((yield* admitted(messageID))?.prompt).toEqual(prompt)
+      const committed = yield* admitted(messageID)
+      if (!committed) throw new Error("Committed resource prompt disappeared")
+      expect(yield* session.prompt(input)).toEqual(committed)
+    }),
+  )
+
   it.effect("exposes the execution registry", () =>
     Effect.gen(function* () {
       activeSessions.add(sessionID)
@@ -127,8 +500,8 @@ describe("SessionV2.prompt", () => {
       executionCalls.length = 0
       wakeCalls.length = 0
       yield* session.wait(sessionID)
-      expect(executionCalls).toEqual([sessionID])
-      expect(wakeCalls).toEqual([])
+      expect(executionCalls).toEqual([])
+      expect(wakeCalls).toEqual([sessionID])
     }),
   )
 
@@ -389,14 +762,102 @@ describe("SessionV2.prompt", () => {
         prompt: { text: "Edited queued prompt" },
       })
 
-      yield* session.promptQueue.remove({
+      const receipt = {
         sessionID,
         messageID: firstID,
         expectedAdmittedSeq: first.admittedSeq,
+        editRequestID: EditRequestID.create(),
+        action: "update" as const,
+      }
+      expect(yield* session.promptQueue.mutationCommitted(receipt)).toBe(false)
+      yield* session.promptQueue.update({
+        ...receipt,
+        expectedEditRevision: SessionInput.editRevision(updated.prompt),
+        prompt: updated.prompt,
       })
+      expect(yield* session.promptQueue.mutationCommitted(receipt)).toBe(true)
+      expect(yield* session.promptQueue.mutationCommitted({
+        ...receipt,
+        editRequestID: EditRequestID.create(),
+      })).toBe(false)
+      expect(yield* session.promptQueue.mutationCommitted({
+        ...receipt,
+        expectedAdmittedSeq: first.admittedSeq + 1,
+      })).toBe(false)
+
+      const removal = {
+        sessionID,
+        messageID: firstID,
+        expectedAdmittedSeq: first.admittedSeq,
+        expectedEditRevision: SessionInput.editRevision(updated.prompt)!,
+        action: "remove" as const,
+      }
+      expect(yield* session.promptQueue.mutationCommitted(removal)).toBe(false)
+      yield* session.promptQueue.remove(removal)
+      expect(yield* session.promptQueue.mutationCommitted(removal)).toBe(true)
+      expect(yield* session.promptQueue.mutationCommitted(receipt)).toBe(true)
+      expect(yield* session.promptQueue.mutationCommitted({ ...removal, expectedEditRevision: SessionInput.editRevision(first.prompt)! })).toBe(false)
+      expect(yield* session.promptQueue.mutationCommitted({ ...removal, action: "steer" })).toBe(false)
       expect((yield* session.promptQueue.list(sessionID)).map((item) => item.id)).toEqual([secondID])
-      expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptQueueUpdated.type, 1))).toBe(1)
+      expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptQueueUpdated.type, 1))).toBe(2)
       expect(yield* eventCount(EventV2.versionedType(SessionEvent.PromptQueueRemoved.type, 1))).toBe(1)
+    }),
+  )
+
+  it.effect("rejects stale queue model consent when an edit keeps the same FIFO sequence", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const model = {
+        providerID: ProviderV2.ID.make("queue-provider"),
+        id: ModelV2.ID.make("queue-model"),
+      }
+      const retired = { ...model, variant: ModelV2.VariantID.make("retired") }
+      const selected = { ...model, variant: ModelV2.VariantID.make("selected") }
+      const first = yield* session.prompt({
+        sessionID,
+        delivery: "queue",
+        resume: false,
+        prompt: { text: "First queued prompt", route: { model: retired } },
+      })
+      const second = yield* session.prompt({
+        sessionID,
+        delivery: "queue",
+        resume: false,
+        prompt: { text: "Second queued prompt" },
+      })
+      const target = { sessionID, messageID: first.id, expectedAdmittedSeq: first.admittedSeq }
+      const changed = yield* session.promptQueue.update({
+        ...target,
+        prompt: { text: "Edited in the other window", route: { model: selected } },
+      })
+      expect(changed.admittedSeq).toBe(first.admittedSeq)
+      const history = yield* session.history({ sessionID, limit: 20 })
+      const prompt = { text: "Use default", route: { model } }
+
+      for (const expectedModel of [
+        retired,
+        model,
+        { ...selected, providerID: ProviderV2.ID.make("other-provider") },
+        { ...selected, id: ModelV2.ID.make("other-model") },
+      ]) {
+        const failure = yield* session.promptQueue.update({ ...target, expectedModel, prompt }).pipe(Effect.flip)
+        expect(failure).toMatchObject({ _tag: "SessionExecution.OperationError", reason: "conflict" })
+      }
+      // This fixture has no command preparer. A stale route must fail before reaching it.
+      const commandFailure = yield* session.promptQueue.update({
+        ...target,
+        expectedModel: retired,
+        prompt: { ...prompt, command: { name: "test-command", arguments: "" } },
+      }).pipe(Effect.flip)
+      expect(commandFailure).toMatchObject({ _tag: "SessionExecution.OperationError", reason: "conflict" })
+      expect(yield* session.promptQueue.list(sessionID)).toEqual([changed, second])
+      expect(yield* session.history({ sessionID, limit: 20 })).toEqual(history)
+
+      const updated = yield* session.promptQueue.update({ ...target, expectedModel: selected, prompt })
+      expect(updated.prompt).toMatchObject(prompt)
+      expect(updated.admittedSeq).toBe(first.admittedSeq)
+      expect(yield* session.promptQueue.list(sessionID)).toEqual([updated, second])
     }),
   )
 

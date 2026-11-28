@@ -4,6 +4,7 @@ import { Tabs } from "@arforge-ai/ui/tabs"
 import { Icon } from "@arforge-ai/ui/icon"
 import { ProductDisplayVersion } from "@arforge-ai/core/installation/version"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { useDialog } from "@arforge-ai/ui/context/dialog"
 import { SettingsGeneral } from "./settings-general"
 import { SettingsKeybinds } from "./settings-keybinds"
@@ -13,6 +14,7 @@ import { SettingsServers } from "./settings-servers"
 
 export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
   const language = useLanguage()
+  const platform = usePlatform()
   const dialog = useDialog()
   const [tab, setTab] = createSignal(props.defaultValue ?? "general")
 
@@ -67,7 +69,7 @@ export const DialogSettings: Component<{ defaultValue?: string }> = (props) => {
               </div>
             </div>
             <div class="flex flex-col gap-1 pl-1 py-1 text-12-medium text-text-weak">
-              <span>{language.t("app.name.desktop")}</span>
+              <span>{language.t(platform.platform === "desktop" ? "app.name.desktop" : "app.name.web")}</span>
               <span class="text-11-regular">{ProductDisplayVersion}</span>
             </div>
           </div>

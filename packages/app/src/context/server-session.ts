@@ -12,15 +12,18 @@ import type {
   Todo,
 } from "@arforge-ai/sdk/v2/client"
 import type { FileDiffInfo } from "@arforge-ai/client/promise"
-import { batch } from "solid-js"
+import { batch, untrack } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { message as cleanMessage } from "@/utils/diffs"
 import { sessionNotFoundError } from "@/utils/server-errors"
 import { rootSession } from "@/utils/session-route"
 import { normalizeSessionInfo } from "@/utils/session"
 import { normalizeSessionMessages } from "@/utils/session-message"
+import { pathKey } from "@/utils/path-key"
+import { assertBootstrapReadCurrent, isTransientBootstrapReadError } from "./global-sync/bootstrap-read"
 import { dropSessionCaches, pickSessionCacheEvictions, SESSION_CACHE_LIMIT } from "./global-sync/session-cache"
 import { createV2SessionReducer, type V2SessionReduction } from "./server-session-v2-reducer"
+import { isNativeSessionEvent, type CurrentServerEvent } from "./server-session-native-reducer"
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const cmpMessage = (a: Message, b: Message) => a.time.created - b.time.created || cmp(a.id, b.id)
@@ -180,15 +183,22 @@ function reconcileFetched<T extends { id: string }>(
   return [...result.values()].sort((a, b) => cmp(a.id, b.id))
 }
 
-type ServerSessionOptions = { retry?: typeof retry; protocol?: Promise<"v1" | "v2"> }
+type RewindCursor = { sequence: number; afterRewind: { expectedRevision: string } }
+type ServerSessionOptions = {
+  retry?: typeof retry
+  protocol?: Promise<"v1" | "v2">
+  capture?: () => () => boolean
+  latestRewind?: (sessionID: string) => Promise<RewindCursor | null>
+}
+type ScopedRead<T> = { promise: Promise<T>; current: () => boolean }
 
 export function createServerSession(
   client: ArforgeClient,
-  sessionApiOrOptions?: SessionApi | ServerSessionOptions,
+  sessionApiOrOptions?: Omit<SessionApi, "compact"> | ServerSessionOptions,
   messageApi?: MessageApi,
   currentOptions?: ServerSessionOptions,
 ) {
-  const sessionApi = messageApi ? (sessionApiOrOptions as SessionApi) : undefined
+  const sessionApi = messageApi ? (sessionApiOrOptions as Omit<SessionApi, "compact">) : undefined
   const options = messageApi ? currentOptions : (sessionApiOrOptions as ServerSessionOptions | undefined)
   const [data, setData] = createStore({
     info: {} as Record<string, Session | undefined>,
@@ -205,11 +215,13 @@ export function createServerSession(
       return (this.session_status[id]?.type ?? "idle") !== "idle"
     },
   })
-  const requests = new Map<string, Promise<Session>>()
+  const requests = new Map<string, ScopedRead<Session>>()
+  const titleRequests = new Map<string, ScopedRead<Session>>()
   const inflight = new Map<string, Promise<void>>()
   const inflightTodo = new Map<string, Promise<void>>()
   const optimistic = new Map<string, Map<string, OptimisticItem>>()
   const v2 = createV2SessionReducer()
+  const activeRuns = new Map<string, string>()
   const messageLoads = new Map<string, MessageLoadState>()
   const pendingParts = new Map<string, Map<string, Set<string>>>()
   const orphanParts = new Map<string, Set<string>>()
@@ -229,6 +241,22 @@ export function createServerSession(
   const infoSeen = new Set<string>()
   const pinned = new Map<string, number>()
   const generations = new Map<string, object>()
+  const rewindRevisions = new Map<string, { key?: string; applied?: boolean }>()
+  const observedRewinds = new Map<string, number>()
+  let reconnectEpoch = 0
+  const checkedReconnects = new Map<string, { epoch: number; owner: object }>()
+  const reconnectReads = new Map<string, ScopedRead<void>>()
+  const rewindReads = new Map<string, ScopedRead<void>>()
+  const committedTitles = new Map<
+    string,
+    {
+      title: string
+      directory: string
+      workspaceID?: string
+      eventID: string
+      sequence?: number
+    }
+  >()
   const generation = (sessionID: string) => {
     const current = generations.get(sessionID)
     if (current) return current
@@ -254,7 +282,12 @@ export function createServerSession(
     )
   }
 
-  const remember = (session: Session) => {
+  const remember = (info: Session) => {
+    const title = committedTitles.get(info.id)
+    const session =
+      title && pathKey(title.directory) === pathKey(info.directory) && title.workspaceID === info.workspaceID
+        ? { ...info, title: title.title }
+        : info
     setData("info", session.id, reconcile(session))
     infoSeen.delete(session.id)
     infoSeen.add(session.id)
@@ -262,6 +295,7 @@ export function createServerSession(
       const preserve = new Set([
         ...pinned.keys(),
         ...requests.keys(),
+        ...titleRequests.keys(),
         ...inflight.keys(),
         ...inflightTodo.keys(),
         ...messageLoads.keys(),
@@ -290,6 +324,7 @@ export function createServerSession(
       }
       stale.forEach((sessionID) => infoSeen.delete(sessionID))
       stale.forEach((sessionID) => generations.delete(sessionID))
+      stale.forEach((sessionID) => committedTitles.delete(sessionID))
       setData(
         "info",
         produce((draft) => stale.forEach((sessionID) => delete draft[sessionID])),
@@ -298,29 +333,68 @@ export function createServerSession(
     return session
   }
 
-  const resolve = (sessionID: string, options?: { force?: boolean }) => {
+  const resolve = (
+    sessionID: string,
+    requestOptions?: { force?: boolean; readOwner?: () => boolean; titleOnly?: boolean },
+  ) => {
     const cached = data.info[sessionID]
-    if (cached && !options?.force) return Promise.resolve(cached)
-    const pending = requests.get(sessionID)
-    if (pending) return pending
+    if (cached && !requestOptions?.force) return Promise.resolve(cached)
+    const reads = requestOptions?.titleOnly ? titleRequests : requests
+    const pending = reads.get(sessionID)
+    if (!requestOptions?.readOwner && pending?.current()) return pending.promise
     const active = generation(sessionID)
-    const request = sessionApi
-      ? sessionApi.get({ sessionID }).then(normalizeSessionInfo)
-      : client.session.get({ sessionID }).then((result) => {
-          if (!result.data) throw sessionNotFoundError(sessionID)
-          return result.data
-        })
-    const resolved = request.then((result) => {
-      if (generations.get(sessionID) !== active) return result
+    const current = options?.capture?.() ?? (() => true)
+    const isCurrent = () => current() && generations.get(sessionID) === active && (requestOptions?.readOwner?.() ?? true)
+    const request = retry(
+      () => {
+        assertBootstrapReadCurrent(isCurrent)
+        // Already-started obsolete metadata reads retain their completion
+        // contract; the publication fence below excludes their old generation.
+        return sessionApi
+          ? sessionApi.get({ sessionID }).then(normalizeSessionInfo)
+          : client.session.get({ sessionID }).then((result) => {
+              if (!result.data) throw sessionNotFoundError(sessionID)
+              return result.data
+            })
+      },
+      {
+        attempts: 3,
+        delay: 100,
+        maxDelay: 200,
+        retryIf: (error) => isCurrent() && isTransientBootstrapReadError(error),
+      },
+    )
+    const publish = (result: Session): Session | Promise<Session> => {
+      if (!isCurrent() || reads.get(sessionID)?.promise !== resolved) return result
+      if (requestOptions?.titleOnly) {
+        // An overlapping full refresh can publish other fields independently.
+        // Apply the verified title after it settles, even if that refresh failed.
+        const full = requests.get(sessionID)
+        if (full?.current()) {
+          const afterRefresh = () => publish(result)
+          return full.promise.then(afterRefresh, afterRefresh)
+        }
+        const info = data.info[sessionID]
+        if (
+          !info ||
+          result.id !== sessionID ||
+          pathKey(info.directory) !== pathKey(result.directory) ||
+          info.workspaceID !== result.workspaceID
+        )
+          return result
+        return info.title === result.title ? info : remember({ ...info, title: result.title })
+      }
       return remember(result)
-    })
-    requests.set(sessionID, resolved)
+    }
+    const resolved = request.then(publish)
+    reads.set(sessionID, { promise: resolved, current: isCurrent })
     const cleanup = () => {
-      if (requests.get(sessionID) === resolved) requests.delete(sessionID)
+      if (reads.get(sessionID)?.promise === resolved) reads.delete(sessionID)
       if (
         generations.get(sessionID) === active &&
         !data.info[sessionID] &&
         !requests.has(sessionID) &&
+        !titleRequests.has(sessionID) &&
         !messageLoads.has(sessionID) &&
         !inflight.has(sessionID) &&
         !inflightTodo.has(sessionID)
@@ -482,12 +556,19 @@ export function createServerSession(
     }
     sessionIDs.forEach((sessionID) => {
       generations.delete(sessionID)
+      rewindRevisions.delete(sessionID)
+      rewindReads.delete(sessionID)
+      observedRewinds.delete(sessionID)
+      checkedReconnects.delete(sessionID)
+      reconnectReads.delete(sessionID)
       clearOptimistic(sessionID)
       requests.delete(sessionID)
+      titleRequests.delete(sessionID)
       inflight.delete(sessionID)
       inflightTodo.delete(sessionID)
       messageLoads.delete(sessionID)
       v2.clear(sessionID)
+      activeRuns.delete(sessionID)
       pendingParts.delete(sessionID)
       orphanParts.delete(sessionID)
       removedMessages.delete(sessionID)
@@ -514,6 +595,7 @@ export function createServerSession(
     new Set([
       ...pinned.keys(),
       ...requests.keys(),
+      ...titleRequests.keys(),
       ...inflight.keys(),
       ...inflightTodo.keys(),
       ...messageLoads.keys(),
@@ -534,13 +616,37 @@ export function createServerSession(
       pickSessionCacheEvictions({ seen, keep: sessionID, limit: SESSION_CACHE_LIMIT, preserve: protectedSessions() }),
     )
 
-  const fetchMessages = async (sessionID: string, limit: number, before?: string, onAttempt?: () => void) => {
+  // Message GETs may fail with a generated ClientError whose message is only
+  // "Transport". Keep retries bounded and attached to this page/session lifetime.
+  const readMessages = <T>(read: () => Promise<T>, isCurrent: () => boolean) =>
+    (options?.retry ?? retry)(
+      async () => {
+        assertBootstrapReadCurrent(isCurrent)
+        const result = await read()
+        assertBootstrapReadCurrent(isCurrent)
+        return result
+      },
+      {
+        attempts: 3,
+        delay: 100,
+        maxDelay: 200,
+        retryIf: (error) => isCurrent() && isTransientBootstrapReadError(error),
+      },
+    )
+
+  const fetchMessages = async (
+    sessionID: string,
+    limit: number,
+    isCurrent: () => boolean,
+    before?: string,
+    onAttempt?: () => void,
+  ) => {
     if (messageApi && (await options?.protocol) !== "v1") {
       const request = (cursor?: string) =>
-        (options?.retry ?? retry)(() => {
+        readMessages(() => {
           onAttempt?.()
           return messageApi.list(cursor ? { sessionID, limit, cursor } : { sessionID, limit, order: "desc" })
-        })
+        }, isCurrent)
       const first = await request(before)
       const pages = [first]
       while (pages.at(-1)?.cursor.next && needsOlderTurnRoot(pages.flatMap((page) => page.data).toReversed())) {
@@ -563,10 +669,10 @@ export function createServerSession(
         complete: response.data.length === 0,
       }
     }
-    const response = await (options?.retry ?? retry)(() => {
+    const response = await readMessages(() => {
       onAttempt?.()
       return client.session.messages({ sessionID, limit, before })
-    })
+    }, isCurrent)
     const items = (response.data ?? []).filter((item) => !!item?.info?.id)
     return {
       session: items.map((item) => cleanMessage(item.info)).sort((a, b) => cmp(a.id, b.id)),
@@ -581,21 +687,26 @@ export function createServerSession(
     }
   }
 
-  const fetchMessage = async (sessionID: string, messageID: string, onAttempt?: () => void) => {
+  const fetchMessage = async (
+    sessionID: string,
+    messageID: string,
+    isCurrent: () => boolean,
+    onAttempt?: () => void,
+  ) => {
     if (sessionApi && (await options?.protocol) !== "v1") {
-      const response = await (options?.retry ?? retry)(() => {
+      const response = await readMessages(() => {
         onAttempt?.()
         return sessionApi.message({ sessionID, messageID })
-      })
+      }, isCurrent)
       const normalized = normalizeSessionMessages(sessionID, [response])
       const message = normalized.messages[0]
       if (!message) throw new Error(`Message not found: ${messageID}`)
       return { message, parts: normalized.parts.get(messageID) ?? [] }
     }
-    const response = await (options?.retry ?? retry)(() => {
+    const response = await readMessages(() => {
       onAttempt?.()
       return client.session.message({ sessionID, messageID })
-    })
+    }, isCurrent)
     if (!response.data?.info?.id) throw new Error(`Message not found: ${messageID}`)
     return {
       message: cleanMessage(response.data.info),
@@ -675,12 +786,15 @@ export function createServerSession(
     load: MessageLoadState | undefined,
     preserveUnfetched: boolean | ((message: Message) => boolean),
     cleanupOrphans: boolean,
+    replaceSnapshot: boolean,
   ) => {
     const source = page.source
       ? (() => {
           const incoming = new Map(page.source.map((message) => [message.id, message]))
           const existing = data.session_message[sessionID] ?? []
-          const current = existing.filter((message) => !incoming.has(message.id))
+          const current = existing.filter((message) =>
+            !incoming.has(message.id) && (!replaceSnapshot || load?.touchedSource.has(message.id)),
+          )
           const live = new Map(existing.map((message) => [message.id, message]))
           return (page.sourceMode === "older" ? [...page.source, ...current] : [...current, ...page.source]).map(
             (message) => (load?.touchedSource.has(message.id) ? (live.get(message.id) ?? message) : message),
@@ -729,9 +843,17 @@ export function createServerSession(
     })
   }
 
-  const loadMessages = async (sessionID: string, limit: number, before?: string, mode?: "replace" | "prepend") => {
-    if (meta.loading[sessionID]) return
+  const loadMessages = async (
+    sessionID: string,
+    limit: number,
+    before?: string,
+    mode?: "rewind" | "prepend" | "reconnect",
+    readOwner?: () => boolean,
+  ) => {
+    const replaceSnapshot = mode === "rewind"
+    if (meta.loading[sessionID] && !replaceSnapshot && mode !== "reconnect") return
     const active = generation(sessionID)
+    const current = options?.capture?.() ?? (() => true)
     const load: MessageLoadState = {
       touchedMessages: new Set(),
       removedMessages: new Set(),
@@ -745,16 +867,24 @@ export function createServerSession(
       clearedMessageParts: new Set(),
       touchedSource: new Set(),
     }
+    const ownsLoad = () => generations.get(sessionID) === active && messageLoads.get(sessionID) === load
+    const isCurrent = () => current() && ownsLoad() && (readOwner?.() ?? true)
     messageLoads.set(sessionID, load)
     setMeta("loading", sessionID, true)
     let applied = false
     try {
-      const page = await fetchMessages(sessionID, limit, before, () => resetMessageLoad(sessionID, load))
+      const pageSize =
+        Number.isSafeInteger(limit) && limit > 0
+          ? limit
+          : mode === "prepend"
+            ? historyMessagePageSize
+            : initialMessagePageSize
+      const page = await fetchMessages(sessionID, pageSize, isCurrent, before, () => resetMessageLoad(sessionID, load))
       const first = page.session.reduce<Message | undefined>(
         (oldest, message) => (!oldest || cmpMessage(message, oldest) < 0 ? message : oldest),
         undefined,
       )
-      if (generations.get(sessionID) !== active) return
+      if (!isCurrent()) return
 
       const parents = [] as Awaited<ReturnType<typeof fetchMessage>>[]
       if (mode !== "prepend") {
@@ -776,8 +906,8 @@ export function createServerSession(
           ),
         ]
         for (const parentID of parentIDs) {
-          if (generations.get(sessionID) !== active) break
-          const parent = await fetchMessage(sessionID, parentID, () =>
+          if (!isCurrent()) break
+          const parent = await fetchMessage(sessionID, parentID, isCurrent, () =>
             resetMessageLoad(sessionID, load, messageLoadBaseline(load, parentID)),
           ).catch((error) => {
             const cause = error instanceof Error && typeof error.cause === "object" ? error.cause : undefined
@@ -792,7 +922,7 @@ export function createServerSession(
           parents.push(parent)
         }
       }
-      if (generations.get(sessionID) !== active) return
+      if (!isCurrent()) return
       const result =
         mode === "prepend"
           ? page
@@ -807,18 +937,16 @@ export function createServerSession(
                 parents.map((parent) => ({ id: parent.message.id, part: parent.parts })),
               ),
             }
-      const preserveUnfetched =
-        mode === "prepend" || (!result.complete && (!first || ((message: Message) => cmpMessage(message, first) < 0)))
-      applyMessagePage(
-        sessionID,
-        result,
-        messageLoads.get(sessionID) === load ? load : undefined,
-        preserveUnfetched,
-        mode !== "prepend",
-      )
+      const preserveUnfetched = !replaceSnapshot &&
+        (mode === "prepend" || (!result.complete && (!first || ((message: Message) => cmpMessage(message, first) < 0))))
+      applyMessagePage(sessionID, result, load, preserveUnfetched, mode !== "prepend", replaceSnapshot)
       applied = true
+    } catch (error) {
+      // A retired load already lost authority; callers historically resolve a
+      // deleted/replaced session load without changing its replacement cache.
+      if (isCurrent()) throw error
     } finally {
-      if (!applied && generations.get(sessionID) === active && messageLoads.get(sessionID) === load) {
+      if (!applied && ownsLoad()) {
         for (const messageID of load.orphanParents) {
           if (!orphanParts.get(sessionID)?.has(messageID)) continue
           setData(produce((draft) => deleteMessageParts(draft, messageID)))
@@ -826,8 +954,10 @@ export function createServerSession(
         }
         if (orphanParts.get(sessionID)?.size === 0) orphanParts.delete(sessionID)
       }
-      if (messageLoads.get(sessionID) === load) messageLoads.delete(sessionID)
-      if (generations.get(sessionID) === active) setMeta("loading", sessionID, false)
+      if (ownsLoad()) {
+        messageLoads.delete(sessionID)
+        setMeta("loading", sessionID, false)
+      }
     }
   }
 
@@ -835,14 +965,112 @@ export function createServerSession(
     touch(sessionID)
     return runInflight(inflight, sessionID, async () => {
       const cached = data.message[sessionID] !== undefined && meta.limit[sessionID] !== undefined
-      if (cached && data.info[sessionID] && !options?.force) return
+      if (cached && data.info[sessionID] && !options?.force) return reconcileSessionAfterReconnect(sessionID)
       await Promise.all([
         resolve(sessionID, options),
         cached && !options?.force
           ? Promise.resolve()
-          : loadMessages(sessionID, options?.messageLimit ?? meta.limit[sessionID] ?? initialMessagePageSize),
+          : // The cached count can be zero or smaller than a page. Refresh a full
+            // recent window without shrinking already-loaded history.
+            loadMessages(
+              sessionID,
+              options?.messageLimit ?? Math.max(meta.limit[sessionID] ?? 0, initialMessagePageSize),
+            ),
       ])
     })
+  }
+
+  // A confirmed rewind can remove messages silently. Replace the snapshot after a fresh read,
+  // fencing any page request that began before the write. Older surviving pages remain pageable.
+  const rewindAcknowledged = (sessionID: string, key?: string) => {
+    touch(sessionID)
+    const active = generation(sessionID)
+    const previous = rewindRevisions.get(sessionID)
+    const revision = key && previous?.key === key ? previous : { key }
+    if (revision !== previous) rewindRevisions.set(sessionID, revision)
+    return () => {
+      const current = options?.capture?.() ?? (() => true)
+      const isCurrent = () =>
+        current() && generations.get(sessionID) === active && rewindRevisions.get(sessionID) === revision
+      // An expired callback must neither join nor replace the newer acknowledgement's read.
+      if (!isCurrent()) return Promise.reject(new DOMException("Rewind source is no longer current", "AbortError"))
+      const pending = rewindReads.get(sessionID)
+      if (pending?.current()) return pending.promise
+      const promise = (async () => {
+        const limit = Math.min(historyMessagePageSize, Math.max(meta.limit[sessionID] ?? 0, initialMessagePageSize))
+        await Promise.all([
+          resolve(sessionID, { force: true, readOwner: isCurrent }),
+          loadMessages(sessionID, limit, undefined, "rewind", isCurrent),
+        ])
+        assertBootstrapReadCurrent(isCurrent)
+        revision.applied = true
+      })().finally(() => {
+        if (rewindReads.get(sessionID)?.promise === promise) rewindReads.delete(sessionID)
+      })
+      rewindReads.set(sessionID, { promise, current: isCurrent })
+      return promise
+    }
+  }
+
+  const reconcileLatestMessage = async (sessionID: string, isCurrent: () => boolean) => {
+    if (!messageApi || (await options?.protocol) === "v1") return
+    const { data: [latest] } = await readMessages(() => messageApi.list({ sessionID, limit: 1, order: "desc" }), isCurrent)
+    const cached = data.session_message[sessionID]?.reduce<SessionMessageInfo | undefined>(
+      (head, message) => (!head || cmp(message.id, head.id) > 0 ? message : head),
+      undefined,
+    )
+    const changed = latest?.id !== cached?.id ||
+      (latest?.type === "assistant" && cached?.type === "assistant" && latest.time.completed !== cached.time.completed)
+    if (!changed || !isCurrent()) return
+    const limit = Math.min(historyMessagePageSize, Math.max(meta.limit[sessionID] ?? 0, initialMessagePageSize))
+    await loadMessages(sessionID, limit, undefined, "reconnect", isCurrent)
+  }
+
+  function reconcileSessionAfterReconnect(sessionID: string) {
+    const lookup = options?.latestRewind
+    if (!lookup || reconnectEpoch === 0 || data.message[sessionID] === undefined || !data.info[sessionID]) return
+    const epoch = reconnectEpoch
+    const owner = generation(sessionID)
+    const checked = checkedReconnects.get(sessionID)
+    if (checked?.epoch === epoch && checked.owner === owner) return
+    const pending = reconnectReads.get(sessionID)
+    if (pending?.current()) return pending.promise
+
+    const current = options?.capture?.() ?? (() => true)
+    const isCurrent = () => current() && reconnectEpoch === epoch && generations.get(sessionID) === owner
+    const previousReceipt = rewindRevisions.get(sessionID)
+    const wasWorking = data.session_working(sessionID)
+    const promise = (async () => {
+      const cursor = await lookup(sessionID)
+      if (!isCurrent()) return
+      const observed = observedRewinds.get(sessionID)
+      const known = rewindRevisions.get(sessionID)
+      let recoveredRewind = false
+      if (cursor && cursor.sequence >= (observed ?? -1) && (observed !== undefined || known === previousReceipt)) {
+        const key = cursor.afterRewind.expectedRevision
+        observedRewinds.set(sessionID, cursor.sequence)
+        if (known?.key !== key || !known.applied) {
+          await rewindAcknowledged(sessionID, key)()
+          recoveredRewind = true
+        }
+      }
+      // The active-status reconciliation already refreshes a run that was observed as working.
+      // An idle observer can miss an entire turn and therefore needs to check the durable head.
+      if (!wasWorking && !recoveredRewind)
+        await reconcileLatestMessage(sessionID, () => isCurrent() && rewindRevisions.get(sessionID) === known)
+      if (isCurrent()) checkedReconnects.set(sessionID, { epoch, owner })
+    })().catch(() => {
+      // A failed lookup leaves the current snapshot and can retry on the next activation or reconnect.
+    }).finally(() => {
+      if (reconnectReads.get(sessionID)?.promise === promise) reconnectReads.delete(sessionID)
+    })
+    reconnectReads.set(sessionID, { current: isCurrent, promise })
+    return promise
+  }
+
+  const resumeAfterReconnect = () => {
+    reconnectEpoch++
+    for (const sessionID of pinned.keys()) void reconcileSessionAfterReconnect(sessionID)
   }
 
   const prefetch = async (sessionID: string, limit: number) => {
@@ -921,19 +1149,77 @@ export function createServerSession(
 
   const hydrateV2Message = (sessionID: string, messageID: string) => {
     if (!sessionApi) return
+    const active = generation(sessionID)
+    const rewindRevision = rewindRevisions.get(sessionID)
+    const current = options?.capture?.() ?? (() => true)
     void sessionApi
       .message({ sessionID, messageID })
       .then((message) => {
-        const current = data.session_message[sessionID] ?? []
-        const messages = [...current.filter((item) => item.id !== message.id), message].sort((a, b) => cmp(a.id, b.id))
+        if (!current() || generations.get(sessionID) !== active || rewindRevisions.get(sessionID) !== rewindRevision) return
+        const existing = data.session_message[sessionID] ?? []
+        const messages = [...existing.filter((item) => item.id !== message.id), message].sort((a, b) => cmp(a.id, b.id))
         projectV2({ sessionID, messages, touched: [message.id] })
       })
       .catch(() => {})
   }
 
-  const applyV2 = (event: ArforgeEvent) => {
+  const applyV2 = (event: CurrentServerEvent) => {
     if (!("data" in event) || !("sessionID" in event.data) || typeof event.data.sessionID !== "string") return
     const sessionID = event.data.sessionID
+    if (event.type === "session.next.rewind.recorded") {
+      const info = data.info[sessionID]
+      const source = event.location
+      if (!info || data.message[sessionID] === undefined || !source || !event.durable || event.durable.aggregateID !== sessionID ||
+          pathKey(info.directory) !== pathKey(source.directory) || info.workspaceID !== source.workspaceID ||
+          event.data.receipt.checkpoint.sessionID !== sessionID || event.durable.seq <= (observedRewinds.get(sessionID) ?? -1)) return
+      observedRewinds.set(sessionID, event.durable.seq)
+      const refresh = rewindAcknowledged(sessionID, event.data.receipt.afterRewind?.expectedRevision)
+      void refresh().catch(() => {})
+      return
+    }
+    if (event.type === "session.next.renamed") {
+      const source = event.location
+      const info = data.info[sessionID]
+      if (!source || (event.durable && event.durable.aggregateID !== sessionID)) return false
+      if (info && (pathKey(info.directory) !== pathKey(source.directory) || info.workspaceID !== source.workspaceID))
+        return false
+      const previous = committedTitles.get(sessionID)
+      const sequence = event.durable?.seq
+      if (
+        previous &&
+        pathKey(previous.directory) === pathKey(source.directory) &&
+        previous.workspaceID === source.workspaceID &&
+        (previous.eventID === event.id ||
+          (previous.sequence !== undefined && sequence !== undefined && sequence <= previous.sequence))
+      )
+        return false
+      committedTitles.delete(sessionID)
+      committedTitles.set(sessionID, {
+        title: event.data.title,
+        directory: source.directory,
+        workspaceID: source.workspaceID,
+        eventID: event.id,
+        sequence,
+      })
+      if (committedTitles.size > sessionInfoLimit) {
+        const stale = [...committedTitles.keys()].find((id) => !requests.has(id) && !titleRequests.has(id) && !pinned.has(id))
+        if (stale) committedTitles.delete(stale)
+      }
+      // Timestamp is an event audit value, not a metadata/activity update.
+      if (info) remember({ ...info, title: event.data.title })
+      return true
+    }
+    if (event.type === "agent.run.state-changed") {
+      const inactive = ["paused", "completed", "failed", "cancelled"].includes(event.data.to)
+      if (!inactive) {
+        activeRuns.set(sessionID, event.data.runID)
+        setData("session_status", sessionID, { type: "busy" })
+      } else if (!activeRuns.has(sessionID) || activeRuns.get(sessionID) === event.data.runID) {
+        activeRuns.delete(sessionID)
+        setData("session_status", sessionID, { type: "idle" })
+      }
+      return
+    }
     const reduction = v2.reduce(data.session_message[sessionID] ?? [], event)
     if (reduction) {
       projectV2(reduction)
@@ -941,17 +1227,62 @@ export function createServerSession(
     }
 
     const info = data.info[sessionID]
-    if (event.type === "session.renamed" && info)
+    if (isNativeSessionEvent(event)) {
+      if (event.type === "session.next.step.started") {
+        if (event.data.runID) activeRuns.set(sessionID, event.data.runID)
+        setData("session_status", sessionID, { type: "busy" })
+      }
+      if (event.type === "session.next.title.generated" && info && info.title === event.data.expectedTitle) {
+        const source = event.location
+        const directory = pathKey(info.directory)
+        const workspaceID = info.workspaceID
+        if (source && (pathKey(source.directory) !== directory || source.workspaceID !== workspaceID)) return
+        if (event.durable && event.durable.aggregateID !== sessionID) return
+        const matches = (current?: { directory: string; workspaceID?: string }) =>
+          current && pathKey(current.directory) === directory && current.workspaceID === workspaceID
+        const readOwner = () => {
+          const current = data.info[sessionID]
+          return current?.title === event.data.expectedTitle && !!matches(current) && !matches(committedTitles.get(sessionID))
+        }
+        // A durable proposal can have been ignored by the title projector.
+        if (readOwner()) void resolve(sessionID, { force: true, readOwner, titleOnly: true }).catch(() => {})
+      }
+      if (event.type === "session.next.moved") {
+        committedTitles.delete(sessionID)
+        generations.delete(sessionID)
+        requests.delete(sessionID)
+        titleRequests.delete(sessionID)
+        if (info)
+          remember({
+            ...info,
+            directory: event.data.location.directory,
+            workspaceID: event.data.location.workspaceID,
+            path: event.data.subdirectory,
+            time: { ...info.time, updated: event.data.timestamp },
+          })
+      }
+      if (event.type.startsWith("session.next.revert.")) void resolve(sessionID, { force: true }).catch(() => {})
+      return
+    }
+    if (event.type === "session.renamed" && info) {
+      committedTitles.delete(sessionID)
       remember({ ...info, title: event.data.title, time: { ...info.time, updated: event.created } })
-    if (event.type === "session.moved" && info)
-      remember({
-        ...info,
-        projectID: event.data.projectID ?? info.projectID,
-        workspaceID: event.data.location.workspaceID,
-        directory: event.data.location.directory,
-        path: event.data.subpath,
-        time: { ...info.time, updated: event.created },
-      })
+    }
+    if (event.type === "session.moved") {
+      committedTitles.delete(sessionID)
+      generations.delete(sessionID)
+      requests.delete(sessionID)
+      titleRequests.delete(sessionID)
+      if (info)
+        remember({
+          ...info,
+          projectID: event.data.projectID ?? info.projectID,
+          workspaceID: event.data.location.workspaceID,
+          directory: event.data.location.directory,
+          path: event.data.subpath,
+          time: { ...info.time, updated: event.created },
+        })
+    }
     if (event.type === "session.usage.updated" && info)
       remember({ ...info, cost: event.data.cost, tokens: event.data.tokens })
     if (event.type === "session.archived") {
@@ -1007,6 +1338,7 @@ export function createServerSession(
         const properties = event.properties as { sessionID?: string; info?: Session }
         const sessionID = properties.info?.id ?? properties.sessionID
         if (!sessionID) return
+        committedTitles.delete(sessionID)
         infoSeen.delete(sessionID)
         setData(
           "info",
@@ -1402,6 +1734,7 @@ export function createServerSession(
         if (meta.loading[sessionID] || meta.complete[sessionID] || !meta.cursor[sessionID]) return
         await loadMessages(sessionID, count, meta.cursor[sessionID], "prepend")
       },
+      rewindAcknowledged,
     },
     evict(sessionID: string) {
       if (protectedSessions().has(sessionID)) return
@@ -1411,6 +1744,7 @@ export function createServerSession(
     pin(sessionID: string) {
       pinned.set(sessionID, (pinned.get(sessionID) ?? 0) + 1)
       touch(sessionID)
+      untrack(() => void reconcileSessionAfterReconnect(sessionID))
     },
     unpin(sessionID: string) {
       const count = pinned.get(sessionID)
@@ -1419,6 +1753,7 @@ export function createServerSession(
     },
     apply,
     applyV2,
+    resumeAfterReconnect,
   }
 }
 

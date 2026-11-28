@@ -1,4 +1,7 @@
+import { dict as en } from "./en"
+
 export const dict = {
+  ...en,
   "command.category.suggested": "Predloženo",
   "command.category.view": "Prikaz",
   "command.category.project": "Projekat",
@@ -105,7 +108,6 @@ export const dict = {
   "dialog.provider.group.popular": "Popularno",
   "dialog.provider.group.other": "Ostalo",
   "dialog.provider.tag.recommended": "Preporučeno",
-  "dialog.provider.arforge.note": "Kurirani modeli uključujući Claude, GPT, Gemini i druge",
   "dialog.provider.arforge.tagline": "Pouzdani optimizovani modeli",
   "dialog.provider.arforgeGo.tagline": "Povoljna pretplata za sve",
   "dialog.provider.anthropic.note": "Direktan pristup Claude modelima, uključujući Pro i Max",
@@ -138,13 +140,6 @@ export const dict = {
   "provider.connect.apiKey.label": "{{provider}} API ključ",
   "provider.connect.apiKey.placeholder": "API ključ",
   "provider.connect.apiKey.required": "API ključ je obavezan",
-  "provider.connect.arforgeZen.line1":
-    "Arforge Zen ti daje pristup kuriranom skupu pouzdanih, optimizovanih modela za coding agente.",
-  "provider.connect.arforgeZen.line2":
-    "Sa jednim API ključem dobijaš pristup modelima kao što su Claude, GPT, Gemini, GLM i drugi.",
-  "provider.connect.arforgeZen.visit.prefix": "Posjeti ",
-  "provider.connect.arforgeZen.visit.link": "Unavailable",
-  "provider.connect.arforgeZen.visit.suffix": " da preuzmeš svoj API ključ.",
   "provider.connect.oauth.code.visit.prefix": "Posjeti ",
   "provider.connect.oauth.code.visit.link": "ovaj link",
   "provider.connect.oauth.code.visit.suffix":
@@ -319,6 +314,8 @@ export const dict = {
   "mcp.status.connected": "povezano",
   "mcp.status.failed": "neuspjelo",
   "mcp.status.needs_auth": "potrebna autentifikacija",
+  "mcp.status.needs_client_registration": "potrebna registracija klijenta",
+  "mcp.status.needs_approval": "potrebno odobrenje",
   "mcp.auth.clickToAuthenticate": "Kliknite za autentifikaciju",
   "mcp.status.disabled": "onemogućeno",
 
@@ -610,8 +607,6 @@ export const dict = {
   "home.sessions.group.today": "Danas",
   "home.sessions.group.yesterday": "Jučer",
   "home.sessions.group.older": "Starije",
-  "home.providerTip":
-    "Povežite se s više od 75 pružalaca usluga kako biste koristili druge modele, uključujući Claude, GPT, Gemini i druge",
 
   "session.tab.session": "Sesija",
   "session.tab.review": "Pregled",
@@ -1305,7 +1300,7 @@ export const dict = {
   "controlCenter.m174": "Vrati",
   "controlCenter.m175": "Stalna istorija pokretanja",
   "controlCenter.m176":
-    "Pročitajte Python Core transakcije, tragove i artefakte poruke putem dijeljenog upisanog Server API. Izvještaji su samo za čitanje i ostaju u vlasništvu jednog izvora postojanosti.",
+    "Pročitajte Arforge Core transakcije, tragove i artefakte poruke putem dijeljenog upisanog Server API. Izvještaji su samo za čitanje i ostaju u vlasništvu jednog izvora postojanosti.",
   "controlCenter.m177": "Limit",
   "controlCenter.m178": "Osvježi",
   "controlCenter.m179": "fajlovi ·",
@@ -1357,6 +1352,44 @@ export const dict = {
   "controlCenter.m222": "Nepoznata greška dubinske dijagnostike",
   "controlCenter.m223": "Upravljana evolucija",
   "controlCenter.m225": "Runtime Insight",
-  "controlCenter.m226": "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
-  "controlCenter.m224": "Pregledajte kandidate politika predložene na osnovu dokaza učenja i upravljajte promjenama sposobnosti kroz izolovanu evaluaciju, ljudsko odobrenje, postepeno uvođenje i vraćanje.",
+  "controlCenter.m226":
+    "Visualization of context layer compilation, model routing decisions, independent verification, audit chain, and run state.",
+  "controlCenter.m224":
+    "Pregledajte kandidate politika predložene na osnovu dokaza učenja i upravljajte promjenama sposobnosti kroz izolovanu evaluaciju, ljudsko odobrenje, postepeno uvođenje i vraćanje.",
+  "controlCenter.m227": "Personal Workspace",
+  "controlCenter.m228": "Unified safe view of Project, Location, Session, Task, Run, and background jobs.",
+  "controlCenter.m229": "Security",
+  "controlCenter.m230": "Signature",
+  "controlCenter.m231": "Permissions",
+  "controlCenter.m232": "Egress",
+  "controlCenter.m233": "Secrets",
+  "controlCenter.m234": "Compatibility",
+  "controlCenter.m235": "Security findings",
+  "controlCenter.m236": "Plugin changes create a durable ControlRun and require fresh human approval.",
+  "controlCenter.m237": "Plugin candidate is blocked by the security contract.",
+  "controlCenter.m239": "Datoteka sigurnosne kopije",
+  "controlCenter.m240": "SHA-256 provjera",
+  "controlCenter.m241": "Provjera kataloga arhive",
+  "controlCenter.m242": "prisutna",
+  "controlCenter.m243": "nedostaje",
+  "controlCenter.m244": "nečitljiva",
+  "controlCenter.m245": "provjereno",
+  "controlCenter.m246": "neslaganje",
+  "controlCenter.m247": "nije provjereno",
+  "controlCenter.m248": "zabilježeno",
+  "controlCenter.m249": "nije zabilježeno",
+  "controlCenter.m250": "Vježba oporavka provjerena",
+  "controlCenter.m251": "Vježba oporavka nije uspjela",
+  "controlCenter.m252": "Još nema vježbe oporavka",
+  "controlCenter.m253": "Nije povezano s trenutnom sigurnosnom kopijom",
+  "controlCenter.m254": "Planirani Windows zadaci sigurnosne kopije",
+  "controlCenter.m255": "Zadnje pokretanje",
+  "controlCenter.m256": "Izlazni kod",
+  "controlCenter.m257": "uspjelo",
+  "controlCenter.m258": "nije uspjelo",
+  "controlCenter.m259": "u toku",
+  "controlCenter.m260": "nikad pokrenut",
+  "controlCenter.m261": "onemogućen",
+  "controlCenter.m262": "Status planiranog zadatka nepoznat",
+  "controlCenter.m263": "Historijski izvještaj o vježbi oporavka (trenutna arhiva nije provjerena)",
 }

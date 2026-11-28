@@ -129,6 +129,7 @@ test.describe("session timeline projection", () => {
   })
 
   test("renders comment strips and historical diff summary overflow", async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 8, 13, 12))
     const user = userMessage(
       [
         userText("The user made the following comment regarding lines 4 through 8 of src/a.ts: Keep this stable", {

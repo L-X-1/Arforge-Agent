@@ -76,14 +76,31 @@ test("reports a divergent native offset once and ignores equal offsets and unrel
   route.remove()
 })
 
-test("keeps checking until stale reset-delay callbacks can no longer win", async () => {
+test("keeps checking until stale reset-delay callbacks can no longer win", () => {
   const route = document.createElement("section")
   const viewport = document.createElement("div")
   route.append(viewport)
   document.body.append(route)
+  let now = 0
+  let nextFrame = 0
+  const pending = new Map<number, FrameRequestCallback>()
+  const targetWindow = {
+    performance: { now: () => now },
+    requestAnimationFrame: (callback: FrameRequestCallback) => {
+      pending.set(++nextFrame, callback)
+      return nextFrame
+    },
+    cancelAnimationFrame: (id: number) => { pending.delete(id) },
+  }
+  const advance = (time: number) => {
+    now = time
+    const callbacks = [...pending.values()]
+    pending.clear()
+    for (const callback of callbacks) callback(time)
+  }
   const instance = {
     scrollElement: viewport,
-    targetWindow: window,
+    targetWindow,
     scrollOffset: 79_400,
     options: {
       horizontal: false,
@@ -93,25 +110,41 @@ test("keeps checking until stale reset-delay callbacks can no longer win", async
     },
   } as unknown as Virtualizer<HTMLDivElement, HTMLDivElement>
   const calls: number[] = []
-  const cleanup = observeElementOffsetReconnectAware(instance, (offset) => {
-    calls.push(offset)
-    instance.scrollOffset = offset
-  })
+  let notify!: MutationCallback
+  const observer = {
+    observe() {},
+    disconnect() {},
+    takeRecords: () => [],
+  } as unknown as MutationObserver
+  const cleanup = observeElementOffsetReconnectAware(
+    instance,
+    (offset) => {
+      calls.push(offset)
+      instance.scrollOffset = offset
+    },
+    (callback) => {
+      notify = callback
+      return observer
+    },
+  )
+  try {
+    route.remove()
+    document.body.append(route)
+    notify([mutationRecord(document.body, [], [route]), mutationRecord(document.body, [route], [])], observer)
+    advance(8)
+    expect(instance.scrollOffset).toBe(0)
 
-  route.remove()
-  document.body.append(route)
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  await frames(1)
-  expect(instance.scrollOffset).toBe(0)
+    advance(20)
+    instance.scrollOffset = 79_400
+    advance(36)
 
-  instance.scrollOffset = 79_400
-  await new Promise((resolve) => setTimeout(resolve, 25))
-  await frames(3)
-
-  expect(instance.scrollOffset).toBe(0)
-  expect(calls).toEqual([0, 0])
-  cleanup?.()
-  route.remove()
+    expect(instance.scrollOffset).toBe(0)
+    expect(calls).toEqual([0, 0])
+    expect(pending.size).toBe(0)
+  } finally {
+    cleanup()
+    route.remove()
+  }
 })
 
 test.each([

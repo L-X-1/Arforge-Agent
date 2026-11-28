@@ -90,6 +90,11 @@ export function DialogEditProjectV2(props: { project: LocalProject; server: Serv
                 <span>{language.t("dialog.project.edit.icon.recommended")}</span>
               </div>
             </div>
+            <Show when={model.store.iconReadFailed}>
+              <p class="text-12-regular text-text-danger" role="alert">
+                {language.t("dialog.project.edit.icon.readFailed")}
+              </p>
+            </Show>
           </div>
 
           <Show when={!model.store.iconOverride}>
@@ -141,12 +146,23 @@ export function DialogEditProjectV2(props: { project: LocalProject; server: Serv
               onInput={(event) => model.setStore("startup", event.currentTarget.value)}
             />
           </Field>
+
+          <Show when={model.save.isError}>
+            <p class="text-12-regular text-text-danger" role="alert">
+              {language.t("common.requestFailed")}
+            </p>
+          </Show>
+          <Show when={!model.save.isPending && !model.save.isError && model.hasNewerChanges()}>
+            <p class="text-12-regular text-v2-text-text-muted" role="status">
+              {language.t("dialog.project.edit.newerChanges")}
+            </p>
+          </Show>
         </DialogBody>
         <DialogFooter>
           <ButtonV2 type="button" variant="neutral" disabled={model.save.isPending} onClick={model.close}>
             {language.t("common.cancel")}
           </ButtonV2>
-          <ButtonV2 type="submit" variant="contrast" disabled={model.save.isPending}>
+          <ButtonV2 type="submit" variant="contrast" disabled={model.saveDisabled()}>
             {model.save.isPending ? language.t("common.saving") : language.t("common.save")}
           </ButtonV2>
         </DialogFooter>

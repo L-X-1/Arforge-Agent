@@ -25,12 +25,14 @@ import { createFileViewCache } from "./file/view-cache"
 import { useServerSDK } from "./server-sdk"
 import { SessionRouteKey, SessionStateKey } from "@/utils/server-scope"
 import { createFileTreeStore } from "./file/tree-store"
+import { createFileReadRequests } from "./file/read-requests"
 import { invalidateFromWatcher } from "./file/watcher"
 import {
   selectionFromLines,
   type FileState,
   type FileSelection,
   type FileViewState,
+  type FilePreviewMode,
   type SelectedLineRange,
 } from "./file/types"
 
@@ -45,6 +47,8 @@ export {
   setFileContentBytes,
   touchFileContent,
 }
+
+type FileSearchOptions = { limit?: number; signal?: AbortSignal; throwOnError?: boolean }
 
 function errorMessage(error: unknown, fallback: string) {
   if (error instanceof Error && error.message) return error.message
@@ -69,7 +73,9 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       SessionStateKey.from(serverSDK().scope, SessionRouteKey.fromRoute(base64Encode(sdk().directory), params.id)),
     )
 
-    const inflight = new Map<string, Promise<void>>()
+    const inflight = createFileReadRequests()
+    let generation = 0
+    let disposed = false
     const [store, setStore] = createStore<{
       file: Record<string, FileState>
     }>({
@@ -108,6 +114,7 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     createEffect(() => {
       scope()
+      generation++
       inflight.clear()
       resetFileContentLru()
       batch(() => {
@@ -143,18 +150,20 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         produce((draft) => {
           draft.loaded = true
           draft.loading = false
+          draft.missing = undefined
           draft.content = content
         }),
       )
     }
 
-    const setLoadError = (file: string, message: string) => {
+    const setLoadError = (file: string, message: string, reason?: "missing") => {
       setStore(
         "file",
         file,
         produce((draft) => {
           draft.loading = false
           draft.error = message
+          if (reason === "missing") draft.missing = true
         }),
       )
       showToast({
@@ -164,63 +173,73 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       })
     }
 
-    const load = (input: string, options?: { force?: boolean }) => {
+    const load = (input: string, options?: { force?: boolean; invalidate?: boolean }): Promise<void> => {
+      if (disposed) return Promise.resolve()
       const file = path.normalize(input)
       if (!file) return Promise.resolve()
 
       const directory = scope()
+      const requestGeneration = generation
+      const currentRequest = () => !disposed && generation === requestGeneration && scope() === directory
       const key = `${directory}\n${file}`
       ensure(file)
 
       const current = store.file[file]
-      if (!options?.force && current?.loaded) return Promise.resolve()
+      if (!options?.force && !options?.invalidate && current?.loaded) return Promise.resolve()
 
-      const pending = inflight.get(key)
+      const pending = inflight.join(key, options?.invalidate === true)
       if (pending) return pending
 
       setLoading(file)
 
-      const promise = sdk()
-        .client.file.read({ path: file })
-        .then((x) => {
-          if (scope() !== directory) return
-          const content = x.data
-          setLoaded(file, content)
+      return inflight.start(
+        key,
+        currentRequest,
+        (canPublish) =>
+          sdk()
+            .client.file.read({ path: file })
+            .then((x) => {
+              if (!canPublish()) return
+              const content = x.data
+              if (content?.missing) {
+                setLoadError(file, language.t("toast.file.loadFailed.missing"), "missing")
+                return
+              }
+              setLoaded(file, content)
 
-          if (!content) return
-          touchFileContent(file, approxBytes(content))
-          evictContent(new Set([file]))
-        })
-        .catch((e) => {
-          if (scope() !== directory) return
-          setLoadError(file, errorMessage(e, language.t("error.chain.unknown")))
-        })
-        .finally(() => {
-          inflight.delete(key)
-        })
-
-      inflight.set(key, promise)
-      return promise
+              if (!content) return
+              touchFileContent(file, approxBytes(content))
+              evictContent(new Set([file]))
+            })
+            .catch((e) => {
+              if (!canPublish()) return
+              setLoadError(file, errorMessage(e, language.t("error.chain.unknown")))
+            }),
+        () => load(file, { force: true }),
+      )
     }
 
-    const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal }) =>
+    const searchEntries = (query: string, type: "file" | "directory" | undefined, options?: FileSearchOptions) =>
       serverSDK()
         .api.file.find(
           {
             location: { directory: sdk().directory },
             query,
-            type: dirs === "true" ? "directory" : "file",
+            ...(type === undefined ? {} : { type }),
             limit: options?.limit,
           },
           { signal: options?.signal },
         )
         .then(
-          (x) => x.data.map((entry) => path.normalize(entry.path)),
+          (x) => x.data.map((entry) => ({ ...entry, path: path.normalize(entry.path) })),
           (error) => {
-            if (options?.signal?.aborted) throw error
+            if (options?.signal?.aborted || options?.throwOnError) throw error
             return []
           },
         )
+
+    const search = (...args: Parameters<typeof searchEntries>) =>
+      searchEntries(...args).then((entries) => entries.map((entry) => entry.path))
 
     const stop = sdk().event.listen((e) => {
       invalidateFromWatcher(e.details, {
@@ -228,12 +247,13 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         hasFile: (file) => Boolean(store.file[file]),
         isOpen: (file) => tabs.all().some((tab) => path.pathFromTab(tab) === file),
         loadFile: (file) => {
-          void load(file, { force: true })
+          void load(file, { invalidate: true })
         },
         node: tree.node,
-        isDirLoaded: tree.isLoaded,
+        isDirObserved: (dir) => tree.isLoaded(dir) || !!tree.dirState(dir)?.loading,
+        retireDir: tree.retireDir,
         refreshDir: (dir) => {
-          void tree.listDir(dir, { force: true })
+          void tree.listDir(dir, { invalidate: true })
         },
       })
     })
@@ -257,12 +277,17 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const scrollTop = (input: string) => withPath(input, (file) => view().scrollTop(file))
     const scrollLeft = (input: string) => withPath(input, (file) => view().scrollLeft(file))
     const selectedLines = (input: string) => withPath(input, (file) => view().selectedLines(file))
+    const previewMode = (input: string) => view().previewMode(path.normalize(input))
+    const setPreviewMode = (input: string, mode: FilePreviewMode) => view().setPreviewMode(path.normalize(input), mode)
     const setScrollTop = (input: string, top: number) => withPath(input, (file) => view().setScrollTop(file, top))
     const setScrollLeft = (input: string, left: number) => withPath(input, (file) => view().setScrollLeft(file, left))
     const setSelectedLines = (input: string, range: SelectedLineRange | null) =>
       withPath(input, (file) => view().setSelectedLines(file, range))
 
     onCleanup(() => {
+      disposed = true
+      generation++
+      inflight.clear()
       stop()
       viewCache.clear()
     })
@@ -294,10 +319,13 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       setScrollTop,
       setScrollLeft,
       selectedLines,
+      previewMode,
+      setPreviewMode,
       setSelectedLines,
-      searchFiles: (query: string, options?: { limit?: number; signal?: AbortSignal }) =>
-        search(query, "false", options),
-      searchFilesAndDirectories: (query: string) => search(query, "true"),
+      searchFiles: (query: string, options?: FileSearchOptions) => search(query, "file", options),
+      searchFilesAndDirectories: (query: string) => search(query, undefined),
+      searchFileAndDirectoryEntries: (query: string, options?: FileSearchOptions) =>
+        searchEntries(query, undefined, options),
     }
   },
 })

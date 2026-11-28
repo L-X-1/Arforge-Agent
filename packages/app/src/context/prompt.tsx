@@ -129,7 +129,14 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
       return entry.value
     }
 
-    const session = createMemo(() => load(scope()))
+    let claimed: PromptSession | undefined
+    const session = createMemo(() => {
+      const target = scope(),
+        next = load(target)
+      if ("draftID" in target && claimed !== next) next.ownership.claim()
+      claimed = next
+      return next
+    })
     const pick = (scope?: PromptScope) => (scope ? load(scope) : session())
     const ready = createPromptReady(session)
 
@@ -164,6 +171,13 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
         replaceComments: (items: FileContextItem[]) => session().context.replaceComments(items),
       },
       set: (prompt: Prompt, cursorPosition?: number, scope?: PromptScope) => pick(scope).set(prompt, cursorPosition),
+      async seedEmpty(prompt: Prompt, scope: PromptScope, current: () => boolean) {
+        const target = pick(scope)
+        // The persisted store has applied its initial value when this promise settles.
+        await target.ready.promise
+        if (!current() || target.dirty() || target.context.items().length) return
+        target.set(prompt)
+      },
       reset: (scope?: PromptScope) => pick(scope).reset(),
     }
   },

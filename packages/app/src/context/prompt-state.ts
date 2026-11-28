@@ -1,10 +1,11 @@
 import { checksum } from "@arforge-ai/core/util/encode"
 import type { FilePartSource } from "@arforge-ai/sdk/v2/client"
-import { batch, createMemo, type Accessor } from "solid-js"
+import { batch, createComputed, createMemo, onCleanup, type Accessor } from "solid-js"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
 import { Persist, persisted } from "@/utils/persist"
 import type { ServerScope } from "@/utils/server-scope"
+import { isHtmlSelectionSnapshot, type HtmlSelectionSnapshot } from "@/utils/html-selection-reference"
 
 interface PartBase {
   content: string
@@ -49,6 +50,13 @@ export type PromptModel = {
   variant?: string | null
 }
 
+export type UnconfirmedPromptSend = {
+  id: string
+  sessionID: string
+  agent: string
+  model: PromptModel
+}
+
 export type FileContextItem = {
   type: "file"
   path: string
@@ -57,6 +65,7 @@ export type FileContextItem = {
   commentID?: string
   commentOrigin?: "review" | "file"
   preview?: string
+  htmlSelection?: HtmlSelectionSnapshot
 }
 
 export type ContextItem = FileContextItem
@@ -64,10 +73,22 @@ export type PromptScope = { draftID: string } | { dir: string; id?: string }
 
 export const DEFAULT_PROMPT: Prompt = [{ type: "text", content: "", start: 0, end: 0 }]
 
+export function hasPromptResources(prompt: Prompt) {
+  return prompt.some((part) => part.type === "file" && part.source?.type === "resource")
+}
+
+export function hasPromptContent(prompt: Prompt) {
+  return (
+    hasPromptResources(prompt) ||
+    prompt.some((part) => part.type === "image" || ("content" in part && !!part.content.trim()))
+  )
+}
+
 export type PromptStore = {
   prompt: Prompt
   cursor?: number
   model?: PromptModel
+  unconfirmedSend?: UnconfirmedPromptSend
   context: {
     items: (ContextItem & { key: string })[]
   }
@@ -96,7 +117,20 @@ function isPartEqual(partA: ContentPart, partB: ContentPart) {
         partA.path === partB.path &&
         partA.mime === partB.mime &&
         partA.filename === partB.filename &&
-        isSelectionEqual(partA.selection, partB.selection)
+        isSelectionEqual(partA.selection, partB.selection) &&
+        (partA.source?.type !== "resource" && partB.source?.type !== "resource"
+          ? true
+          : partA.source?.type === "resource" &&
+            partB.source?.type === "resource" &&
+            partA.source.clientName === partB.source.clientName &&
+            partA.source.uri === partB.source.uri &&
+            partA.url === partB.url &&
+            partA.content === partB.content &&
+            partA.start === partB.start &&
+            partA.end === partB.end &&
+            partA.source.text.value === partB.source.text.value &&
+            partA.source.text.start === partB.source.text.start &&
+            partA.source.text.end === partB.source.text.end)
       )
     case "agent":
       return partB.type === "agent" && partA.name === partB.name
@@ -138,6 +172,13 @@ function contextItemKey(item: ContextItem) {
   const end = item.selection?.endLine
   const key = `${item.type}:${item.path}:${start}:${end}`
 
+  if (item.htmlSelection !== undefined) {
+    const snapshot = item.htmlSelection
+    return isHtmlSelectionSnapshot(snapshot)
+      ? `${key}:html=${snapshot.revision}:${snapshot.start}:${snapshot.end}:${snapshot.mode}`
+      : `${key}:html=invalid`
+  }
+
   if (item.commentID) return `${key}:c=${item.commentID}`
   const comment = item.comment?.trim()
   if (!comment) return key
@@ -146,7 +187,7 @@ function contextItemKey(item: ContextItem) {
 }
 
 export function isCommentItem(item: ContextItem | (ContextItem & { key: string })) {
-  return item.type === "file" && !!item.comment?.trim()
+  return item.type === "file" && item.htmlSelection === undefined && !!item.comment?.trim()
 }
 
 function createPromptActions(setStore: SetStoreFunction<PromptStore>) {
@@ -188,11 +229,69 @@ function promptStore(initial?: InitialPrompt): PromptStore {
 
 function createPromptStateValue(store: PromptStore, setStore: SetStoreFunction<PromptStore>) {
   const actions = createPromptActions(setStore)
+  let owner = 0,
+    version = 0,
+    alive = true
+  const array = Symbol("array"),
+    object = Symbol("object")
+  let previous: unknown[] = []
+  // Track direct V2 store writes too, without serializing/copying image data on each edit.
+  const revision = createMemo(() => {
+    const values: unknown[] = []
+    const visit = (value: unknown) => {
+      if (Array.isArray(value)) {
+        values.push(array, value.length)
+        value.forEach(visit)
+      } else if (value && typeof value === "object") {
+        const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
+        values.push(object, entries.length)
+        for (const [key, entry] of entries) {
+          values.push(key)
+          visit(entry)
+        }
+      } else values.push(value)
+    }
+    visit(store.prompt)
+    visit(store.model)
+    visit(store.context.items)
+    if (values.length !== previous.length || values.some((value, index) => !Object.is(value, previous[index]))) {
+      previous = values
+      version++
+    }
+    return version
+  })
+  let observedSend: UnconfirmedPromptSend | undefined
+  let restoredRevision = 0
+  createComputed(() => {
+    const nextRevision = revision()
+    const send = store.unconfirmedSend
+    if (send && send === observedSend && nextRevision !== restoredRevision) {
+      setStore("unconfirmedSend", undefined)
+      return
+    }
+    // Loading a persisted draft (including its marker) establishes a new
+    // baseline. Subsequent content changes invalidate that marker.
+    observedSend = send
+    restoredRevision = nextRevision
+  })
+  onCleanup(() => {
+    alive = false
+  })
   const value = {
     store: [() => store, setStore] as [Accessor<PromptStore>, SetStoreFunction<PromptStore>],
     current: () => store.prompt,
     cursor: createMemo(() => store.cursor),
     dirty: () => !isPromptEqual(store.prompt, DEFAULT_PROMPT),
+    ownership: {
+      claim() {
+        owner++
+      },
+      capture() {
+        const expectedOwner = owner,
+          expectedRevision = revision()
+        return { current: () => alive && owner === expectedOwner && revision() === expectedRevision }
+      },
+    },
     model: {
       current: () => store.model,
       set: (model: PromptModel | undefined) => setStore("model", model),

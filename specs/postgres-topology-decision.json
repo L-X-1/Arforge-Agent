@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-07-28",
-  "workspace": "E:\\Arforge-Agent",
+  "workspace": "<arforge-checkout>",
   "status": "implemented-and-verified",
   "ownerDecision": {
     "option": 1,

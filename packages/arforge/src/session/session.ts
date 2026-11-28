@@ -9,9 +9,12 @@ import { Decimal } from "decimal.js"
 import type { ProviderMetadata, Usage } from "@arforge-ai/llm"
 import { InstallationVersion } from "@arforge-ai/core/installation/version"
 import { Database } from "@arforge-ai/core/database/database"
+import { usesPostgres } from "@arforge-ai/core/database/dialect"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { SessionV2 } from "@arforge-ai/core/session"
-import * as SessionExecutionLocal from "@arforge-ai/core/session/execution/local"
+import { SessionExecution } from "@arforge-ai/core/session/execution"
+import { DurableRun } from "@arforge-ai/core/runtime/durable-run"
+import { Location } from "@arforge-ai/core/location"
 import { locationServiceMapLayer } from "@arforge-ai/core/location-services"
 
 import { NotFoundError } from "@/storage/storage"
@@ -32,6 +35,7 @@ import { ProjectTable } from "@arforge-ai/core/project/sql"
 import { MessageV2 } from "./message-v2"
 import type { InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
+import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
 import { Snapshot } from "@/snapshot"
 import { ProjectV2 } from "@arforge-ai/core/project"
 import { WorkspaceV2 } from "@arforge-ai/core/workspace"
@@ -39,21 +43,15 @@ import { SessionID, MessageID, PartID } from "./schema"
 
 import type { Provider } from "@/provider/provider"
 import { Global } from "@arforge-ai/core/global"
-import { Effect, Layer, Option, Context, Schema, Types } from "effect"
-import { NonNegativeInt, optional } from "@arforge-ai/core/schema"
+import { Effect, Exit, Layer, Option, Context, Schema, Types } from "effect"
+import { AbsolutePath, NonNegativeInt, optional } from "@arforge-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@arforge-ai/core/provider"
 import { ModelV2 } from "@arforge-ai/core/model"
 import { SessionMessage } from "@arforge-ai/schema/session-message"
-
-const parentTitlePrefix = "新会话 - "
-const childTitlePrefix = "子会话 - "
-
-export function isDefaultTitle(title: string) {
-  return new RegExp(
-    `^(${parentTitlePrefix}|${childTitlePrefix})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
-  ).test(title)
-}
+import { SandboxPolicy } from "@arforge-ai/core/sandbox/policy"
+import { childPrefix as childTitlePrefix, parentPrefix as parentTitlePrefix } from "@arforge-ai/core/session/title"
+export { isDefaultTitle } from "@arforge-ai/core/session/title"
 
 type SessionRow = typeof SessionTable.$inferSelect
 
@@ -399,9 +397,7 @@ export const getUsage = (input: { model: Provider.Model; usage: Usage; metadata?
     .toNumber()
   return {
     cost: safe(
-      Number.isFinite(copilotNanoAiu)
-        ? new Decimal(copilotNanoAiu).div(100_000_000_000).toNumber()
-        : calculatedCost,
+      Number.isFinite(copilotNanoAiu) ? new Decimal(copilotNanoAiu).div(100_000_000_000).toNumber() : calculatedCost,
     ),
     tokens,
   }
@@ -431,6 +427,8 @@ export interface Interface {
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
   readonly setArchived: (input: { sessionID: SessionID; time?: number }) => Effect.Effect<void>
   readonly setMetadata: (input: typeof SetMetadataInput.Type) => Effect.Effect<void>
+  /** Persist the effective execution preset in the existing session metadata owner. */
+  readonly setSandboxProfile: (input: { sessionID: SessionID; profile: SandboxPolicy.Profile }) => Effect.Effect<void>
   readonly setAgentModel: (input: {
     sessionID: SessionID
     agent: string
@@ -451,6 +449,16 @@ export interface Interface {
   readonly messages: (input: { sessionID: SessionID; limit?: number }) => Effect.Effect<SessionV1.WithParts[], NotFound>
   readonly children: (parentID: SessionID) => Effect.Effect<Info[]>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void, NotFound | TeamOwnedError>
+  readonly getOwned: (sessionID: SessionID) => Effect.Effect<Info, NotFound>
+  readonly removeOwned: (
+    sessionID: SessionID,
+    source: {
+      readonly directory: string
+      readonly workspaceID?: WorkspaceV2.ID
+      readonly resolveDirectory: (workspaceID: WorkspaceV2.ID) => Effect.Effect<string | undefined>
+      readonly withLoaded: (directory: string, work: Effect.Effect<void>) => Effect.Effect<void>
+    },
+  ) => Effect.Effect<void, NotFound | TeamOwnedError | BusyError | RemovalUnavailableError, SessionExecution.Service | DurableRun.Service>
   readonly updateMessage: <T extends SessionV1.Info>(msg: T) => Effect.Effect<T>
   readonly removeMessage: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<MessageID>
   readonly removePart: (input: { sessionID: SessionID; messageID: MessageID; partID: PartID }) => Effect.Effect<PartID>
@@ -478,6 +486,11 @@ export class TeamOwnedError extends Schema.TaggedErrorClass<TeamOwnedError>()("S
   sessionID: SessionID,
 }) {}
 
+export class RemovalUnavailableError extends Schema.TaggedErrorClass<RemovalUnavailableError>()(
+  "Session.RemovalUnavailableError",
+  { sessionID: SessionID },
+) {}
+
 export class Service extends Context.Service<Service, Interface>()("@arforge/Session") {}
 
 export const use = serviceUse(Service)
@@ -502,6 +515,24 @@ const layer: Layer.Layer<
     const background = yield* BackgroundJob.Service
     const events = yield* EventV2Bridge.Service
     const flags = yield* RuntimeFlags.Service
+
+    const ownedFilter = (id: SessionID, principal: Database.Principal) => and(
+      eq(SessionTable.id, id),
+      eq(SessionTable.tenant_id, principal.tenantID),
+      eq(SessionTable.owner_user_id, principal.userID),
+    )
+    const ownedRow = Effect.fn("Session.ownedRow")(function* (id: SessionID, principal: Database.Principal) {
+      const row = yield* db.select().from(SessionTable).where(ownedFilter(id, principal)).get().pipe(Effect.orDie)
+      if (!row) return yield* new NotFoundError({ message: `Session not found: ${id}` })
+      return row
+    })
+    const getOwned = Effect.fn("Session.getOwned")(function* (id: SessionID) {
+      const principal = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
+      return fromRow(yield* ownedRow(id, principal))
+    })
+    const lockOwnedRow = (id: SessionID, principal: Database.Principal) => usesPostgres
+      ? db.run(sql`SELECT ${SessionTable.id} FROM ${SessionTable} WHERE ${ownedFilter(id, principal)} FOR UPDATE`).pipe(Effect.orDie)
+      : Effect.void
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
@@ -539,7 +570,14 @@ const layer: Layer.Layer<
       }
       yield* Effect.logInfo("created", result)
 
-      yield* events.publish(SessionV1.Event.Created, { sessionID: result.id, info: result })
+      const parentID = input.parentID
+      yield* events.publish(SessionV1.Event.Created, { sessionID: result.id, info: result }, parentID ? {
+        commit: () => Effect.gen(function* () {
+          const principal = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
+          yield* lockOwnedRow(parentID, principal)
+          yield* ownedRow(parentID, principal).pipe(Effect.orDie)
+        }),
+      } : undefined)
 
       return result
     })
@@ -626,6 +664,11 @@ const layer: Layer.Layer<
       }
     })
 
+    const purgeRecord = (session: Info, location?: Location.Ref) =>
+      events.publish(SessionV1.Event.Deleted, { sessionID: session.id, info: session }, location && { location }).pipe(
+        Effect.andThen(events.remove(session.id)),
+      )
+
     const remove: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
       const session = yield* get(sessionID)
       const teamOwner = yield* teamOwnerInTree(sessionID)
@@ -644,11 +687,133 @@ const layer: Layer.Layer<
           yield* remove(child.id)
         }
 
-        yield* events.publish(SessionV1.Event.Deleted, { sessionID, info: session })
-        yield* events.remove(sessionID)
+        yield* purgeRecord(session)
       } catch (error) {
         yield* Effect.logError("failed to remove session", { sessionID, error })
       }
+    })
+
+    const removeOwned: Interface["removeOwned"] = Effect.fn("Session.removeOwned")(function* (sessionID, source) {
+      const execution = yield* SessionExecution.Service
+      const durable = yield* DurableRun.Service
+      const principal = (yield* Database.CurrentPrincipal) ?? Database.DefaultLocalPrincipal
+      const notFound = () => new NotFoundError({ message: `Session not found: ${sessionID}` })
+
+      const tree = Effect.gen(function* () {
+        const records: SessionRow[] = []
+        const visited = new Set<SessionID>()
+        const stack = [sessionID]
+        while (stack.length > 0) {
+          const id = stack.pop()!
+          if (visited.has(id)) return yield* new RemovalUnavailableError({ sessionID })
+          visited.add(id)
+          const row = yield* ownedRow(id, principal)
+          if (id === sessionID && (source.workspaceID !== (row.workspace_id ?? undefined) ||
+            (!source.workspaceID && path.relative(source.directory, row.directory) !== ""))) {
+            return yield* notFound()
+          }
+          records.push(row)
+          const children = yield* db.select({ id: SessionTable.id }).from(SessionTable)
+            .where(eq(SessionTable.parent_id, id)).all().pipe(Effect.orDie)
+          stack.push(...children.map(child => SessionID.make(child.id)))
+        }
+        return records
+      })
+
+      const planned = yield* tree
+      const ids = planned.map(record => SessionID.make(record.id)).sort()
+      const plannedIDs = new Set<string>(ids)
+      const sourceByID = new Map(planned.map(row => [row.id, row]))
+      const locations = new Map<string, Location.Ref>()
+      const routedDirectory = new Map<WorkspaceV2.ID, string>()
+      if (source.workspaceID) routedDirectory.set(source.workspaceID, source.directory)
+      for (const row of planned) {
+        let directory = row.directory
+        if (row.workspace_id) {
+          const routed = routedDirectory.get(row.workspace_id)
+          if (routed) directory = routed
+          else {
+            const resolved = yield* source.resolveDirectory(row.workspace_id)
+            if (!resolved) return yield* new RemovalUnavailableError({ sessionID })
+            directory = resolved
+            routedDirectory.set(row.workspace_id, directory)
+          }
+        }
+        locations.set(row.id, Location.Ref.make({ directory: AbsolutePath.make(directory), workspaceID: row.workspace_id ?? undefined }))
+      }
+      let committed = false
+      const purge = db.transaction(() => Effect.gen(function* () {
+        // Admission and child creation lock the same Session rows before committing.
+        for (const id of ids) yield* lockOwnedRow(id, principal)
+        const records = yield* tree
+        if (records.length !== ids.length || records.some(record => {
+          const original = sourceByID.get(record.id)
+          return !original || record.directory !== original.directory || record.workspace_id !== original.workspace_id ||
+            record.project_id !== original.project_id || record.parent_id !== original.parent_id
+        })) {
+          return yield* new BusyError({ sessionID })
+        }
+        const teamOwner = yield* db.select({ id: TeamTable.session_id }).from(TeamTable)
+          .where(inArray(TeamTable.session_id, ids)).get().pipe(Effect.orDie)
+        if (teamOwner) return yield* new TeamOwnedError({ sessionID: SessionID.make(teamOwner.id) })
+        const runs = yield* durable.list({ allowedSessionIDs: plannedIDs, limit: Number.MAX_SAFE_INTEGER }).pipe(
+          Effect.catch(() => Effect.fail(new RemovalUnavailableError({ sessionID }))),
+        )
+        if (runs.some(item => !["completed", "failed", "cancelled"].includes(item.run.status))) {
+          return yield* new BusyError({ sessionID })
+        }
+        for (const record of records.reverse()) {
+          const location = locations.get(record.id)!
+          yield* purgeRecord(fromRow(record), location).pipe(
+            Effect.provideService(InstanceRef, undefined),
+            Effect.provideService(WorkspaceRef, location.workspaceID),
+          )
+        }
+        const retained = yield* db.select({ id: SessionTable.id }).from(SessionTable)
+          .where(inArray(SessionTable.id, ids)).get().pipe(Effect.orDie)
+        if (retained) return yield* new RemovalUnavailableError({ sessionID })
+      }), { behavior: "immediate" }).pipe(
+        Effect.catchTag("SqlError", Effect.die),
+        Effect.tap(() => Effect.sync(() => { committed = true })),
+      )
+
+      type Failure = NotFound | TeamOwnedError | BusyError | RemovalUnavailableError
+      const exclusive = (index: number): Effect.Effect<void, Failure> => Effect.suspend(() => {
+        const id = ids[index]
+        if (id === undefined) return purge
+        return Effect.gen(function* () {
+          let outcome: Exit.Exit<void, Failure> | undefined
+          const accepted = yield* execution.exclusive(id, exclusive(index + 1).pipe(
+            Effect.exit,
+            Effect.tap(exit => Effect.sync(() => { outcome = exit })),
+            Effect.asVoid,
+            Effect.uninterruptible,
+          )).pipe(Effect.orDie)
+          if (!accepted) return yield* new BusyError({ sessionID: id })
+          if (!outcome) return yield* new RemovalUnavailableError({ sessionID })
+          if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause)
+        })
+      })
+      // A job finalizer can re-enter the coordinator. Release all slots before cancelling those jobs.
+      const retireJobs = Effect.forEach(planned, row => {
+        const location = locations.get(row.id)!
+        const directories = path.relative(location.directory, row.directory) === ""
+          ? [location.directory]
+          : [location.directory, row.directory]
+        const id = SessionID.make(row.id)
+        return Effect.forEach(directories, directory =>
+          source.withLoaded(directory, cancelBackgroundJobs(background, id)).pipe(
+            Effect.provideService(WorkspaceRef, location.workspaceID),
+            Effect.catchCause(cause => Effect.logWarning("Session deleted but a background job could not be retired", cause)),
+          ), { discard: true })
+      }, { discard: true })
+      yield* Effect.gen(function* () {
+        const result = yield* exclusive(0).pipe(Effect.exit)
+        // A concurrent Abort can interrupt the worker as it leaves its mask, after SQL committed.
+        if (committed) return yield* retireJobs
+        if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause)
+        return yield* new RemovalUnavailableError({ sessionID })
+      }).pipe(Effect.uninterruptible)
     })
 
     const updateMessage = <T extends SessionV1.Info>(msg: T): Effect.Effect<T> =>
@@ -768,7 +933,11 @@ const layer: Layer.Layer<
           revert: info.revert === null ? undefined : (info.revert ?? current.revert),
           permission: info.permission === null ? undefined : (info.permission ?? current.permission),
         } as Info
-        yield* events.publish(SessionV1.Event.Updated, { sessionID, info: next })
+        yield* events.publish(SessionV1.Event.Updated, {
+          sessionID,
+          info: next,
+          ...(info.time && Object.hasOwn(info.time, "archived") ? { archiveChanged: true as const } : {}),
+        })
       })
 
     const touch = Effect.fn("Session.touch")(function* (sessionID: SessionID) {
@@ -785,6 +954,17 @@ const layer: Layer.Layer<
 
     const setMetadata = Effect.fn("Session.setMetadata")(function* (input: typeof SetMetadataInput.Type) {
       yield* patch(input.sessionID, { metadata: input.metadata, time: { updated: Date.now() } }).pipe(Effect.orDie)
+    })
+
+    const setSandboxProfile = Effect.fn("Session.setSandboxProfile")(function* (input: {
+      sessionID: SessionID
+      profile: SandboxPolicy.Profile
+    }) {
+      const current = yield* get(input.sessionID).pipe(Effect.orDie)
+      yield* patch(input.sessionID, {
+        metadata: SandboxPolicy.setProfileMetadata(current.metadata, input.profile),
+        time: { updated: Date.now() },
+      }).pipe(Effect.orDie)
     })
 
     const setAgentModel = Effect.fn("Session.setAgentModel")(function* (input: {
@@ -938,6 +1118,7 @@ const layer: Layer.Layer<
       setTitle,
       setArchived,
       setMetadata,
+      setSandboxProfile,
       setAgentModel,
       setPermission,
       setRevert,
@@ -949,6 +1130,8 @@ const layer: Layer.Layer<
       messages,
       children,
       remove,
+      getOwned,
+      removeOwned,
       updateMessage,
       removeMessage,
       removePart,

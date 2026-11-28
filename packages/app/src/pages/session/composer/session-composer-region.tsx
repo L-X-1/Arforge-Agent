@@ -34,7 +34,8 @@ export function SessionComposerRegion(props: {
       <div
         classList={{
           "w-full px-4 pointer-events-auto": true,
-          "md:max-w-[820px] md:mx-auto 2xl:max-w-[1040px]": controller.centered(),
+          "md:max-w-[calc(var(--arforge-review-reading-width,760px)+32px)] md:mx-auto 2xl:max-w-[832px]":
+            controller.centered(),
         }}
       >
         <Show when={controller.state.questionRequest()} keyed>
@@ -47,10 +48,20 @@ export function SessionComposerRegion(props: {
 
         <Show when={controller.state.permissionRequest()} keyed>
           {(request) => (
-            <div>
+            <div
+              tabIndex={-1}
+              role="group"
+              aria-label={language.t("notification.permission.title")}
+              data-session-permission-request={request.id}
+              data-session-permission-session={request.sessionID}
+            >
               <SessionPermissionDock
                 request={request}
                 responding={controller.state.permissionResponding()}
+                verifying={controller.state.permissionVerifying()}
+                needsCheck={controller.state.permissionNeedsCheck()}
+                error={controller.state.permissionError()}
+                onRetry={controller.state.permissionCanRetry() ? controller.state.retryPermission : undefined}
                 onDecide={(response) => {
                   controller.onResponseSubmit()
                   controller.state.decide(response)
@@ -133,12 +144,16 @@ export function SessionComposerRegion(props: {
               }}
             >
               {props.goalDock}
-              <Show when={controller.followup()?.items.length}>
+              <Show when={controller.followup()?.items.length || controller.followup()?.recovery}>
                 <SessionFollowupDock
                   items={controller.followup()!.items}
                   sending={controller.followup()!.sending}
+                  disabled={controller.followup()!.disabled}
+                  recovery={controller.followup()!.recovery}
                   onSend={controller.followup()!.onSend}
+                  onGuide={controller.followup()!.onGuide}
                   onEdit={controller.followup()!.onEdit}
+                  onDelete={controller.followup()!.onDelete}
                 />
               </Show>
               <Show

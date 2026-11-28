@@ -1,7 +1,7 @@
 # Arforge 融合验收状态
 
 验收日期：2026-07-28  
-唯一目标源码：`E:\Arforge-Agent`  
+唯一目标源码：`<arforge-checkout>`  
 状态：当前工程范围内的代码、CLI、Desktop、数据库和全量回归均已通过
 
 ## 1. 当前结论
@@ -22,7 +22,7 @@ Tauri/Python 产品入口已在等价审计、数据恢复和所有者批准后�
 | Core 全量回归 | `1,116 passed / 7 conditional skips / 0 failed`，覆盖 161 个文件 |
 | Python 全量回归 | `2,973 passed / 7 conditional skips / 0 failed` |
 | Python 静态检查 | Ruff 全范围 `All checks passed` |
-| Desktop 启动 | Tier 2 后从 `E:\Arforge-Agent` 冷启动成功；Electron、5173 渲染器和 9222 CDP 均就绪，无错误覆盖层 |
+| Desktop 启动 | Tier 2 后从 `<arforge-checkout>` 冷启动成功；Electron、5173 渲染器和 9222 CDP 均就绪，无错误覆盖层 |
 | Desktop 原生交互 | CDP 原生鼠标打开模型菜单；DeepSeek V4 Pro 选中，输入和发送按钮可用 |
 | Desktop 模型链路 | 新消息约 7.1 秒返回 `ARFORGE_DESKTOP_OK_0728`；16 个 HTTP 响应均为 2xx，0 个运行时异常和 0 个日志错误 |
 | 模型链路 | 最终 CLI 指定 `deepseek/deepseek-v4-pro`，正常返回 `ARFORGE_OK` |
@@ -33,7 +33,7 @@ Tauri/Python 产品入口已在等价审计、数据恢复和所有者批准后�
 | 私有 HTTPS | 原生 TLS + Internal/Public Caddy 配置；3/3 配置安全契约通过 |
 | 品牌 | 严格品牌门禁 0 命中 |
 | 参考路径 | 最终融合审计 0 命中；扫描到的 Reparse Point 为 0 |
-| 运行进程 | Desktop 当前只从 `E:\Arforge-Agent` 运行，未发现外部参考工程进程 |
+| 运行进程 | Desktop 当前只从 `<arforge-checkout>` 运行，未发现外部参考工程进程 |
 | 旧发布文档 | 3 份已过期文档按所有者批准移入 Windows 回收站；SHA-256 清单可恢复 |
 | 根许可证 | 目标仓库根 `LICENSE` 不存在，构建脚本不再复制根产品许可证 |
 | LICENSE 文件分类 | 1,643 个：`node_modules` 1,422、`.venv` 200、下载的 Go 工具链 21、第一方源码 0 |

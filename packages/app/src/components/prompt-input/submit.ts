@@ -1,9 +1,11 @@
 import type { Message, Session } from "@arforge-ai/sdk/v2/client"
+import { isConflictError } from "@arforge-ai/client/promise"
 import { showToast } from "@/utils/toast"
 import { base64Encode } from "@arforge-ai/core/util/encode"
 import { Binary } from "@arforge-ai/core/util/binary"
 import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
-import { batch, startTransition, type Accessor } from "solid-js"
+import { batch, createSignal, startTransition, type Accessor, type Signal } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { useTabs } from "@/context/tabs"
 import { useServerSync, type ServerSync } from "@/context/server-sync"
 import { useLanguage } from "@/context/language"
@@ -11,22 +13,40 @@ import { useLayout } from "@/context/layout"
 import { useLocal, type ModelSelection } from "@/context/local"
 import { usePermission } from "@/context/permission"
 import { type ContextItem, type ImageAttachmentPart, type Prompt, type usePrompt } from "@/context/prompt"
+import { createPromptSession, hasPromptContent } from "@/context/prompt-state"
+import { useServer } from "@/context/server"
+import { createSessionOwnership } from "@/pages/session/session-ownership"
 import { useSDK, type DirectorySDK } from "@/context/sdk"
 import { useSync, type DirectorySync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
 import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
-import { formatServerError } from "@/utils/server-errors"
+import { formatServerError, promptModelErrorMessage } from "@/utils/server-errors"
+import { queuedActionReview } from "@/utils/queued-edit-review"
+import { formatHtmlSelectionSnapshot } from "@/utils/html-selection-reference"
 import { ScopedKey } from "@/utils/server-scope"
 import { createPromptSubmissionState } from "./submission-state"
 import { normalizeSessionInfo } from "@/utils/session"
-import { Event } from "@arforge-ai/schema/event"
 import { Prompt as DurablePromptSchema } from "@arforge-ai/schema/prompt-input"
-import type { PromptInputGoalControl } from "./contracts"
+import { OutputFormat } from "@arforge-ai/schema/prompt"
+import { Schema } from "effect"
+import { isDeepEqual } from "remeda"
+import type { OperationsApi } from "@/utils/server"
+import type { PromptInputGoalControl, PromptInputProps, QueuedPromptWriter } from "./contracts"
 import type { SessionPermissionMode } from "@/context/permission-mode"
+import {
+  beginControlOperation,
+  runControlOperationToCompletion,
+  type CompletedWorktree,
+} from "@/utils/control-operation-intent"
+import { showControlOperationStatusNotice } from "@/utils/control-operation-notice"
+import { usePlatform } from "@/context/platform"
+import { principalStorage } from "@/utils/persist"
+import { isTransientBootstrapReadError } from "@/context/global-sync/bootstrap-read"
 
 type DurablePrompt = typeof DurablePromptSchema.Encoded
+type QueuedPrompt = Awaited<ReturnType<OperationsApi["sessions"]["promptQueueList"]>>[number]
 
 type PendingPrompt = {
   abort: AbortController
@@ -34,6 +54,18 @@ type PendingPrompt = {
 }
 
 const pending = new Map<string, PendingPrompt>()
+type PromptTarget = ReturnType<ReturnType<typeof usePrompt>["capture"]>
+const queueing = new WeakMap<PromptTarget, Signal<boolean>>()
+
+const queueState = (target: PromptTarget) => {
+  const existing = queueing.get(target)
+  if (existing) return existing
+  const state = createSignal(false)
+  queueing.set(target, state)
+  return state
+}
+
+export const promptQueueSubmitting = (target: PromptTarget) => queueState(target)[0]()
 
 export const DEFAULT_VISIBLE_LANGUAGE_SYSTEM_PROMPT = [
   "<output_language>",
@@ -46,6 +78,7 @@ export const DEFAULT_VISIBLE_LANGUAGE_SYSTEM_PROMPT = [
 export type FollowupDraft = {
   sessionID: string
   sessionDirectory: string
+  serverScope?: string
   prompt: Prompt
   context: (ContextItem & { key: string })[]
   agent: string
@@ -59,8 +92,10 @@ type FollowupSendInput = {
   sync: DirectorySync
   draft: FollowupDraft
   messageID?: string
+  retry?: boolean
   optimisticBusy?: boolean
   before?: () => Promise<boolean> | boolean
+  confirmAdmission?: (messageID: string) => Promise<boolean>
 }
 
 const draftText = (prompt: Prompt) => prompt.map((part) => ("content" in part ? part.content : "")).join("")
@@ -71,6 +106,7 @@ export function durableFollowupPrompt(
   draft: FollowupDraft,
   messageID: string,
   commandNames: ReadonlySet<string>,
+  retained?: Pick<QueuedPrompt["prompt"], "system" | "format" | "scheduledTasks">,
 ): DurablePrompt {
   const text = draftText(draft.prompt)
   const images = draftImages(draft.prompt)
@@ -82,12 +118,26 @@ export function durableFollowupPrompt(
     sessionID: draft.sessionID,
     messageID,
     sessionDirectory: draft.sessionDirectory,
+    serverScope: draft.serverScope,
   })
   const [head, ...tail] = text.split(" ")
   const name = head?.startsWith("/") ? head.slice(1) : undefined
   const command = name && commandNames.has(name) ? { name, arguments: tail.join(" ") } : undefined
+  if (command && draft.context.some((item) => item.htmlSelection !== undefined))
+    throw new Error("HTML selection snapshots require a normal message, not a slash command.")
 
+  const format =
+    retained?.format === undefined
+      ? undefined
+      : Schema.decodeUnknownSync(OutputFormat)(
+          retained.format.type === "json_schema"
+            ? { ...retained.format, retryCount: retained.format.retryCount ?? undefined }
+            : retained.format,
+        )
   return {
+    ...(retained?.system === undefined ? {} : { system: retained.system }),
+    ...(format === undefined ? {} : { format }),
+    ...(retained?.scheduledTasks === undefined ? {} : { scheduledTasks: retained.scheduledTasks }),
     text: requestParts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
     files: requestParts.flatMap((part) => {
       if (part.type !== "file") return []
@@ -98,6 +148,9 @@ export function durableFollowupPrompt(
           mime: part.mime,
           name: part.filename,
           source: source ? { start: source.start, end: source.end, text: source.value } : undefined,
+          ...(part.source?.type === "resource"
+            ? { resource: { server: part.source.clientName, uri: part.source.uri } }
+            : {}),
         },
       ]
     }),
@@ -125,16 +178,41 @@ export function durableFollowupPrompt(
   }
 }
 
+const queueEditorContent = ({ text, files, agents, route }: Pick<DurablePrompt, "text" | "files" | "agents" | "route">) => ({
+  text,
+  files: (files ?? []).map(({ uri, mime, name, description, source, resource }) => ({
+    uri,
+    mime,
+    name,
+    description,
+    source,
+    resource,
+  })),
+  agents: (agents ?? []).map(({ name, source }) => ({ name, source })),
+  agent: route?.agent,
+  model: route?.model && { id: route.model.id, providerID: route.model.providerID, variant: route.model.variant },
+})
+
+export function matchesQueuedDraft(draft: FollowupDraft, item: Pick<QueuedPrompt, "id" | "sessionID" | "prompt">) {
+  if (draft.sessionID !== item.sessionID) return false
+  try {
+    const serialized = durableFollowupPrompt(draft, item.id, new Set())
+    return isDeepEqual(queueEditorContent(serialized), queueEditorContent(item.prompt))
+  } catch {
+    return false
+  }
+}
+
 export async function sendFollowupDraft(input: FollowupSendInput) {
   const text = draftText(input.draft.prompt)
   const images = draftImages(input.draft.prompt)
   const setBusy = () => {
-    if (!input.optimisticBusy) return
+    if (!input.optimisticBusy || input.retry) return
     input.serverSync.session.set("session_status", input.draft.sessionID, { type: "busy" })
   }
 
   const setIdle = () => {
-    if (!input.optimisticBusy) return
+    if (!input.optimisticBusy || input.retry) return
     input.serverSync.session.set("session_status", input.draft.sessionID, { type: "idle" })
   }
 
@@ -147,6 +225,8 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   const [head, ...tail] = text.split(" ")
   const cmd = head?.startsWith("/") ? head.slice(1) : undefined
   if (cmd && input.sync.data.command.find((item) => item.name === cmd)) {
+    if (input.draft.context.some((item) => item.htmlSelection !== undefined))
+      throw new Error("HTML selection snapshots require a normal message, not a slash command.")
     setBusy()
     try {
       if (!(await wait())) {
@@ -187,6 +267,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     sessionID: input.draft.sessionID,
     messageID,
     sessionDirectory: input.draft.sessionDirectory,
+    serverScope: input.draft.serverScope,
   })
 
   const message: Message = {
@@ -215,7 +296,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 
   batch(() => {
     setBusy()
-    add()
+    if (!input.retry) add()
   })
 
   try {
@@ -262,6 +343,9 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
     })
     return true
   } catch (err) {
+    if (input.confirmAdmission && isTransientBootstrapReadError(err) && await input.confirmAdmission(messageID)) {
+      return true
+    }
     batch(() => {
       setIdle()
       remove()
@@ -271,14 +355,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 }
 
 type PromptSubmitInput = {
-  prompt: ReturnType<typeof usePrompt>
+  prompt: Pick<ReturnType<typeof usePrompt>, "capture">
   info: Accessor<{ id: string } | undefined>
   imageAttachments: Accessor<ImageAttachmentPart[]>
   commentCount: Accessor<number>
   autoAccept: Accessor<boolean>
   permissionMode?: Accessor<SessionPermissionMode>
   mode: Accessor<"normal" | "shell">
-  working: Accessor<boolean>
   editor: () => HTMLDivElement | undefined
   queueScroll: () => void
   promptLength: (prompt: Prompt) => number
@@ -289,14 +372,18 @@ type PromptSubmitInput = {
   newSessionWorktree?: Accessor<string | undefined>
   onNewSessionWorktreeReset?: () => void
   shouldQueue?: Accessor<boolean>
-  onQueue?: (draft: FollowupDraft) => void
+  onQueue?: (draft: FollowupDraft) => void | Promise<void>
+  captureQueue?: PromptInputProps["captureQueue"]
+  captureQueueDiscard?: PromptInputProps["captureQueueDiscard"]
   onAbort?: () => void
   onSubmit?: () => void
   model?: ModelSelection
+  agentUnavailable?: Accessor<string | undefined>
   goal?: PromptInputGoalControl
 }
 
 export function createPromptSubmit(input: PromptSubmitInput) {
+  const controlOptions = { storage: principalStorage(usePlatform()) }
   const navigate = useNavigate()
   const sdk = useSDK()
   const sync = useSync()
@@ -309,9 +396,14 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const params = useParams()
   const [search] = useSearchParams<{ draftId?: string }>()
   const tabs = useTabs()
+  const server = useServer()
+  const lifetime = createSessionOwnership(() => "prompt-submit").capture()
+  const view = createSessionOwnership(() => JSON.stringify([sdk().scope, sdk().directory, params.id, search.draftId]))
   const pendingKey = (sessionID: string) => ScopedKey.from(sdk().scope, sessionID)
 
   const errorMessage = (err: unknown) => {
+    const modelMessage = promptModelErrorMessage(err)
+    if (modelMessage) return modelMessage
     if (err && typeof err === "object" && "message" in err && typeof err.message === "string") return err.message
     if (err && typeof err === "object" && "data" in err) {
       const data = (err as { data?: { message?: string } }).data
@@ -324,6 +416,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const abort = async () => {
     const sessionID = params.id
     if (!sessionID) return Promise.resolve()
+    const source = sdk()
 
     serverSync().session.set("todo", sessionID, [])
 
@@ -337,9 +430,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       pending.delete(key)
       return Promise.resolve()
     }
-    return sdk()
-      .api.session.interrupt({ sessionID })
-      .catch(() => {})
+    return source.api.session.interrupt({ sessionID }, { signal: AbortSignal.timeout(15_000) }).catch((error: unknown) => {
+      if (sdk() !== source || params.id !== sessionID) return
+      showToast({ title: language.t("common.requestFailed"), description: errorMessage(error) })
+    })
   }
 
   const restoreCommentItems = (
@@ -355,6 +449,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         commentID: item.commentID,
         commentOrigin: item.commentOrigin,
         preview: item.preview,
+        htmlSelection: item.htmlSelection,
       })
     }
   }
@@ -365,9 +460,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
   }
 
-  const seed = (dir: string, info: Session) => {
-    serverSync().session.remember(info)
-    const [, setStore] = serverSync().child(dir)
+  const seed = (source: ServerSync, dir: string, info: Session) => {
+    source.session.remember(info)
+    const [, setStore] = source.child(dir)
     setStore("session", (list: Session[]) => {
       const result = Binary.search(list, info.id, (item) => item.id)
       const next = [...list]
@@ -380,10 +475,22 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     })
   }
 
-  const handleSubmit = async (event: Event) => {
+  const submit = async (event: Event, queued?: { send?: QueuedPromptWriter }) => {
     event.preventDefault()
+    if (!lifetime.current()) return
 
     const target = prompt.capture()
+    const unconfirmed = target.store[0]().unconfirmedSend
+    const originSDK = sdk(),
+      originSync = sync(),
+      originServerSync = serverSync()
+    const viewOwner = view.capture()
+    const currentView = () => lifetime.current() && viewOwner.current() && sdk() === originSDK
+    const draftID = search.draftId
+    const originDraft = draftID ? { ...tabs.draft(draftID) } : undefined
+    const sessionServer = originDraft?.server ?? server.key
+    const initialSession = input.info()
+    const queueDiscard = initialSession && !queued ? input.captureQueueDiscard?.() : undefined
     const submission = createPromptSubmissionState({
       target,
       prompt: target.current(),
@@ -392,14 +499,24 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const currentPrompt = submission.prompt
     const context = submission.context
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
-    const images = input.imageAttachments().slice()
+    const images = structuredClone(unwrap(input.imageAttachments()))
     const mode = input.mode()
-    const selectedPermissionMode = input.permissionMode?.() ?? (input.autoAccept() ? "fullAccess" : "acceptEdits")
-
-    if (text.trim().length === 0 && images.length === 0 && input.commentCount() === 0) {
-      if (input.working()) void abort()
+    const goal = mode === "normal" && input.goal?.selected() ? input.goal : undefined
+    if (
+      context.some((item) => item.htmlSelection !== undefined) &&
+      (mode === "shell" ||
+        (text.startsWith("/") &&
+          originSync.data.command.some((command) => command.name === text.split(" ")[0]?.slice(1))))
+    ) {
+      showToast({
+        title: language.t("common.requestFailed"),
+        description: "HTML selection snapshots require a normal message, not Shell or a slash command.",
+      })
       return
     }
+    const selectedPermissionMode = input.permissionMode?.() ?? (input.autoAccept() ? "fullAccess" : "acceptEdits")
+
+    if (!hasPromptContent(currentPrompt) && images.length === 0 && input.commentCount() === 0) return
 
     const modelSelection = input.model ?? local.model
     const currentModel = modelSelection.current()
@@ -408,7 +525,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (!currentModel || !currentAgent) {
       showToast({
         title: language.t("prompt.toast.modelAgentRequired.title"),
-        description: language.t("prompt.toast.modelAgentRequired.description"),
+        description: input.agentUnavailable?.() ?? language.t("prompt.toast.modelAgentRequired.description"),
       })
       return
     }
@@ -424,19 +541,45 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     input.addToHistory(currentPrompt, mode)
     input.resetHistoryNavigation()
 
-    const projectDirectory = sdk().directory
+    const projectDirectory = originSDK.directory
+    const projectScope = originSDK.scope
+    const pendingKey = (sessionID: string) => ScopedKey.from(projectScope, sessionID)
     const permissionState = permission.currentServerState()
     const isNewSession = !params.id
     const worktreeSelection = input.newSessionWorktree?.() || "main"
 
     let sessionDirectory = projectDirectory
-    let client = sdk().client
+    let client = originSDK.client
 
     if (isNewSession) {
       if (worktreeSelection === "create") {
-        const createdWorktree = await client.worktree
-          .create({ directory: projectDirectory })
-          .then((x) => x.data)
+        const createdWorktreeResult = await beginControlOperation(
+          {
+            server: projectScope,
+            project: projectDirectory,
+            location: projectDirectory,
+            kind: "worktree.create",
+            input: {},
+          },
+          controlOptions,
+        )
+          .then((intent) =>
+            runControlOperationToCompletion<CompletedWorktree>(
+              intent,
+              (requestID) =>
+                client.worktree
+                  .create({
+                    directory: projectDirectory,
+                    worktreeCreateControlInput: { requestID },
+                  })
+                  .then((x) => x.data),
+              ({ requestID, operation, location }) =>
+                client.experimental.controlOperation
+                  .status({ requestID, directory: location, operation })
+                  .then((x) => x.data),
+              controlOptions,
+            ),
+          )
           .catch((err) => {
             showToast({
               title: language.t("prompt.toast.worktreeCreateFailed.title"),
@@ -445,6 +588,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             return undefined
           })
 
+        if (createdWorktreeResult?.state === "status") {
+          showControlOperationStatusNotice(createdWorktreeResult.status, (key) => language.t(key))
+          return
+        }
+        const createdWorktree = createdWorktreeResult?.value
         if (!createdWorktree?.directory) {
           showToast({
             title: language.t("prompt.toast.worktreeCreateFailed.title"),
@@ -452,7 +600,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           })
           return
         }
-        WorktreeState.pending(sdk().scope, createdWorktree.directory)
+        WorktreeState.pending(projectScope, createdWorktree.directory)
         sessionDirectory = createdWorktree.directory
       }
 
@@ -461,20 +609,20 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       }
 
       if (sessionDirectory !== projectDirectory) {
-        client = sdk().createClient({
+        client = originSDK.createClient({
           directory: sessionDirectory,
           throwOnError: true,
         })
-        serverSync().child(sessionDirectory)
+        originServerSync.child(sessionDirectory)
       }
 
-      input.onNewSessionWorktreeReset?.()
+      if (currentView() && submission.canConsume()) input.onNewSessionWorktreeReset?.()
     }
 
-    let session = input.info()
+    let session = initialSession
     if (!session && isNewSession) {
-      const created = await sdk()
-        .api.session.create({
+      const created = await originSDK.api.session
+        .create({
           agent: currentAgent.name,
           model: { id: currentModel.id, providerID: currentModel.provider.id, variant },
           location: { directory: sessionDirectory },
@@ -488,6 +636,11 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           return undefined
         })
       if (created) {
+        seed(originServerSync, sessionDirectory, created)
+        session = created
+        const sessionTab = { server: sessionServer, sessionId: created.id }
+        // Registration is independent of permission to consume the captured draft.
+        tabs.addSessionTab(sessionTab, originDraft)
         try {
           await permissionState.setMode(created.id, sessionDirectory, selectedPermissionMode)
         } catch (err) {
@@ -498,21 +651,28 @@ export function createPromptSubmit(input: PromptSubmitInput) {
           })
           return
         }
-        seed(sessionDirectory, created)
-        session = created
-        await startTransition(() => {
-          if (!session) return
+        // The user can close the Session/draft or remove its source while permission is pending.
+        const registered = tabs.addSessionTab(sessionTab, originDraft)
+        if (registered) {
+          const next = tabs.state({ type: "session", ...sessionTab }, "prompt", () =>
+            createPromptSession(projectScope, { dir: base64Encode(sessionDirectory), id: created.id }),
+          )
+          // Tabs owns draft consumption/deletion; a declined promotion must never reset it later.
+          submission.retarget(next, { consumeInitial: !draftID })
+        } else submission.preserve()
+        if (registered && currentView() && submission.canConsume()) {
           local.session.promote(sessionDirectory, session.id, {
             agent: currentAgent.name,
             model: { providerID: currentModel.provider.id, modelID: currentModel.id },
             variant: variant ?? null,
           })
           layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
-          const draftID = search.draftId
-          if (draftID) tabs.promoteDraft(draftID, { server: tabs.draft(draftID).server, sessionId: session.id })
-          else navigate(`/${base64Encode(sessionDirectory)}/session/${session.id}`)
-          submission.retarget(prompt.capture({ dir: base64Encode(sessionDirectory), id: session.id }))
-        })
+        }
+        if (registered && draftID) {
+          await tabs.promoteDraft(draftID, sessionTab, originDraft, currentView, submission.canConsume)
+        } else if (registered && currentView() && submission.canConsume()) {
+          await startTransition(() => navigate(`/${base64Encode(sessionDirectory)}/session/${created.id}`))
+        }
       }
     }
     if (!session) {
@@ -544,6 +704,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const draft: FollowupDraft = {
       sessionID: session.id,
       sessionDirectory,
+      serverScope: projectScope,
       prompt: currentPrompt,
       context,
       agent,
@@ -552,7 +713,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const clearInput = () => {
-      submission.clear()
+      if (!submission.clear() || !currentView() || !submission.current(prompt.capture())) return
       input.setMode("normal")
       input.setPopover(null)
     }
@@ -560,11 +721,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const restoreInput = () => {
       const restored = submission.restore()
       if (!restored) return false
-      restored.target.set(restored.prompt, input.promptLength(restored.prompt))
-      if (!submission.current(prompt.capture())) return true
+      submission.update(() => restored.target.set(restored.prompt, input.promptLength(restored.prompt)))
+      if (!currentView() || !submission.current(prompt.capture())) return true
       input.setMode(mode)
       input.setPopover(null)
       requestAnimationFrame(() => {
+        if (!currentView() || !submission.current(prompt.capture())) return
         const editor = input.editor()
         if (!editor) return
         editor.focus()
@@ -574,10 +736,56 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return true
     }
 
-    if (mode === "normal" && input.goal?.selected()) {
+    const discardQueueAfterAcceptance = async () => {
+      // Permission prompts can replace the composer during a direct action.
+      // The queue edit has its own session and editor ownership in the page.
+      if (!queueDiscard || queueDiscard.sessionID !== session.id || !queueDiscard.current()) return
+      const locale = language.locale()
+      const title =
+        locale === "zh" ? "操作已提交，排队消息仍保留" :
+        locale === "zht" ? "操作已提交，排隊訊息仍保留" :
+        "Action accepted. Queued message kept."
+      const revision = queueDiscard.expectedEditRevision
+      if (!revision) {
+        queueDiscard.refresh()
+        const description =
+          locale === "zh" ? "请重新打开排队消息，核对当前内容。" :
+          locale === "zht" ? "請重新開啟排隊訊息，核對目前內容。" :
+          "Reopen the queued message to review its current content."
+        showToast({ title, description })
+        return
+      }
+      try {
+        await queueDiscard.remove(revision)
+      } catch (error) {
+        if (!queueDiscard.current()) return
+        queueDiscard.refresh()
+        if (isConflictError(error)) {
+          showToast({ title, description: queuedActionReview(locale) })
+          return
+        }
+        const failureTitle =
+          locale === "zh" ? "操作已提交，无法确认排队消息是否移除" :
+          locale === "zht" ? "操作已提交，無法確認排隊訊息是否移除" :
+          "Action accepted. Queue removal could not be confirmed."
+        showToast({ title: failureTitle, description: errorMessage(error) })
+        return
+      }
+      if (!queueDiscard.current()) return
+      queueDiscard.clear()
+      queueDiscard.refresh()
+    }
+
+    if (goal) {
       const objective = [
         text.trim(),
         ...context.map((item) => {
+          if (item.htmlSelection !== undefined)
+            return formatHtmlSelectionSnapshot(item.htmlSelection, {
+              path: item.path,
+              directory: sessionDirectory,
+              serverScope: projectScope,
+            })
           const selection = item.selection
             ? `:${item.selection.startLine}${item.selection.endLine === item.selection.startLine ? "" : `-${item.selection.endLine}`}`
             : ""
@@ -591,38 +799,67 @@ export function createPromptSubmit(input: PromptSubmitInput) {
         .trim()
 
       try {
-        const started = await input.goal.submit({ sessionID: session.id, objective })
+        const started = await goal.submit({ sessionID: session.id, objective })
         if (!started) return
-        clearContext(submission.target())
+        submission.update(() => clearContext(submission.target()))
         clearInput()
-        input.onSubmit?.()
+        if (currentView() && submission.current(prompt.capture())) submission.update(() => input.onSubmit?.())
       } catch {
         // The Goal controller reports the server error and keeps the draft available for retry.
+        return
+      }
+      await discardQueueAfterAcceptance()
+      return
+    }
+
+    const selectedModel = { ...model, variant }
+    const retryID = mode === "normal" &&
+      unconfirmed?.sessionID === session.id &&
+      unconfirmed.agent === agent &&
+      unconfirmed.model?.modelID === model.modelID &&
+      unconfirmed.model.providerID === model.providerID &&
+      (unconfirmed.model.variant ?? undefined) === variant &&
+      typeof unconfirmed.id === "string" && /^msg_[0-9a-z]{26}$/i.test(unconfirmed.id)
+      ? unconfirmed.id
+      : undefined
+    if (!isNewSession && mode === "normal" && queued && !retryID) {
+      const queue = queued.send
+      if (!queue || !currentView()) return
+      const acceptDraft = () => {
+        if (!currentView() || !submission.current(prompt.capture())) return
+        submission.update(() => clearContext(submission.target()))
+        clearInput()
+      }
+      try {
+        if (await queue(draft, acceptDraft) !== "deferred") acceptDraft()
+      } catch (err) {
+        if (currentView()) {
+          showToast({
+            title: language.t("prompt.toast.promptSendFailed.title"),
+            description: errorMessage(err),
+          })
+        }
       }
       return
     }
 
-    if (!isNewSession && mode === "normal" && input.shouldQueue?.()) {
-      input.onQueue?.(draft)
-      clearContext(submission.target())
-      clearInput()
-      return
-    }
-
-    input.onSubmit?.()
+    if (currentView() && submission.current(prompt.capture())) submission.update(() => input.onSubmit?.())
 
     if (mode === "shell") {
       clearInput()
-      const eventID = Event.ID.create()
-      sdk()
-        .api.session.shell({
+      // Direct Shell is a durable action. Its user-message identity must be
+      // a real MessageID so retries bind to the same action rather than
+      // minting a fresh side effect.
+      const messageID = Identifier.ascending("message")
+      void originSDK.api.session
+        .shell({
           sessionID: session.id,
-          id: eventID,
+          messageID,
           command: text,
           agent,
           model,
         })
-        .catch((err) => {
+        .then(discardQueueAfterAcceptance, (err) => {
           showToast({
             title: language.t("prompt.toast.shellSendFailed.title"),
             description: errorMessage(err),
@@ -635,13 +872,13 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     if (text.startsWith("/")) {
       const [cmdName, ...args] = text.split(" ")
       const commandName = cmdName.slice(1)
-      const customCommand = sync().data.command.find((c) => c.name === commandName)
+      const customCommand = originSync.data.command.find((c) => c.name === commandName)
       if (customCommand) {
         clearInput()
         const messageID = Identifier.ascending("message")
-        serverSync().session.set("session_status", session.id, { type: "busy" })
-        sdk()
-          .api.session.command({
+        originServerSync.session.set("session_status", session.id, { type: "busy" })
+        void originSDK.api.session
+          .command({
             sessionID: session.id,
             id: messageID,
             command: commandName,
@@ -653,8 +890,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
               name: attachment.filename,
             })),
           })
-          .catch((err) => {
-            serverSync().session.set("session_status", session.id, { type: "idle" })
+          .then(discardQueueAfterAcceptance, (err) => {
+            originServerSync.session.set("session_status", session.id, { type: "idle" })
             showToast({
               title: language.t("prompt.toast.commandSendFailed.title"),
               description: formatServerError(err, language.t, language.t("common.requestFailed")),
@@ -666,34 +903,39 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     const commentItems = context.filter((item) => item.type === "file" && !!item.comment?.trim())
-    const messageID = Identifier.ascending("message")
+    const messageID = retryID ?? Identifier.ascending("message")
+    const sendTarget = submission.target()
+    const canCheckAdmission = async () => (await originSDK.protocol) === "v2"
 
     const removeOptimisticMessage = () => {
-      sync().session.optimistic.remove({
+      originSync.session.optimistic.remove({
         directory: sessionDirectory,
         sessionID: session.id,
         messageID,
       })
     }
 
-    for (const item of commentItems) submission.target().context.remove(item.key)
+    submission.update(() => {
+      sendTarget.store[1]("unconfirmedSend", undefined)
+      for (const item of commentItems) submission.target().context.remove(item.key)
+    })
     clearInput()
 
     const waitForWorktree = async () => {
-      const worktree = WorktreeState.get(sdk().scope, sessionDirectory)
+      const worktree = WorktreeState.get(projectScope, sessionDirectory)
       if (!worktree || worktree.status !== "pending") return true
 
       if (sessionDirectory === projectDirectory) {
-        sync().set("session_status", session.id, { type: "busy" })
+        originSync.set("session_status", session.id, { type: "busy" })
       }
 
       const controller = new AbortController()
       const cleanup = () => {
         if (sessionDirectory === projectDirectory) {
-          sync().set("session_status", session.id, { type: "idle" })
+          originSync.set("session_status", session.id, { type: "idle" })
         }
         removeOptimisticMessage()
-        if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
+        if (restoreInput()) submission.update(() => restoreCommentItems(submission.target(), commentItems))
       }
 
       pending.set(pendingKey(session.id), { abort: controller, cleanup })
@@ -724,7 +966,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       })
 
       const result = await Promise.race([
-        WorktreeState.wait(sdk().scope, sessionDirectory),
+        WorktreeState.wait(projectScope, sessionDirectory),
         abortWait,
         timeout,
       ]).finally(() => {
@@ -738,25 +980,69 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     }
 
     void sendFollowupDraft({
-      api: sdk().api.session,
-      sync: sync(),
-      serverSync: serverSync(),
+      api: originSDK.api.session,
+      sync: originSync,
+      serverSync: originServerSync,
       draft,
       messageID,
+      retry: !!retryID,
       optimisticBusy: sessionDirectory === projectDirectory,
       before: waitForWorktree,
-    }).catch((err) => {
-      pending.delete(pendingKey(session.id))
-      if (sessionDirectory === projectDirectory) {
-        sync().set("session_status", session.id, { type: "idle" })
-      }
-      showToast({
-        title: language.t("prompt.toast.promptSendFailed.title"),
-        description: errorMessage(err),
-      })
-      removeOptimisticMessage()
-      if (restoreInput()) restoreCommentItems(submission.target(), commentItems)
-    })
+      confirmAdmission: async (id) => {
+        if (!currentView() || !(await canCheckAdmission()) || !currentView()) return false
+        try {
+          const message = await originSDK.api.session.message({ sessionID: session.id, messageID: id }, {
+            signal: AbortSignal.timeout(2000),
+          })
+          return message.id === id && message.type === "user"
+        } catch {
+          return false
+        }
+      },
+    }).then(
+      (accepted) => {
+        if (accepted) return discardQueueAfterAcceptance()
+      },
+      async (err) => {
+        pending.delete(pendingKey(session.id))
+        if (!retryID && sessionDirectory === projectDirectory) {
+          originSync.set("session_status", session.id, { type: "idle" })
+        }
+        const uncertain = !!retryID || (isTransientBootstrapReadError(err) && await canCheckAdmission())
+        if (currentView()) showToast({
+          title: uncertain
+            ? language.t("prompt.toast.promptDeliveryUnconfirmed.title")
+            : language.t("prompt.toast.promptSendFailed.title"),
+          description: errorMessage(err),
+        })
+        removeOptimisticMessage()
+        batch(() => {
+          if (!restoreInput()) return
+          submission.update(() => {
+            restoreCommentItems(sendTarget, commentItems)
+            if (uncertain) sendTarget.store[1]("unconfirmedSend", {
+              id: messageID, sessionID: session.id, agent, model: selectedModel,
+            })
+          })
+        })
+      },
+    )
+  }
+
+  const handleSubmit = async (event: Event) => {
+    event.preventDefault()
+    if (!lifetime.current()) return
+    const target = prompt.capture()
+    const [isQueueing, setQueueing] = queueState(target)
+    if (isQueueing()) return
+    const queued = !!input.info() && input.mode() === "normal" && !input.goal?.selected() && !!input.shouldQueue?.()
+    if (queued) setQueueing(true)
+    try {
+      const prepared = queued ? { send: input.captureQueue ? input.captureQueue() : input.onQueue } : undefined
+      await submit(event, prepared)
+    } finally {
+      if (queued) setQueueing(false)
+    }
   }
 
   return {

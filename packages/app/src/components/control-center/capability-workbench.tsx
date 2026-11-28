@@ -1,11 +1,157 @@
+import { ManagementViews, type ManagementView } from "./management-views"
+import { ManagementCollection, createManagementRecordIdentity } from "./management-collection"
+import { ManagementTasks, type ManagementTask } from "./management-tasks"
+import { useConfirmAction } from "@/components/confirm-action"
+import { createManagementConfirmationGuard } from "./management-confirmation"
+import { ManagementStatus } from "@/components/settings-v2/management-status"
+import { ManagementActionToolbar } from "./management-action-toolbar"
+import { Spinner } from "@arforge-ai/ui/spinner"
+import "./workbench-detail-polish.css"
 import { Button } from "@arforge-ai/ui/button"
 import { TextField } from "@arforge-ai/ui/text-field"
-import { For, Show, createEffect, on } from "solid-js"
+import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { publicErrorMessage } from "@/utils/public-error"
 import type { OperationsApi } from "@/utils/server"
+import { createScopeRequestGuard, type ScopeRequestToken } from "@/utils/scope-request"
 import { conflictDisposition } from "./memory-conflict-model"
 import { useLanguage, type Locale } from "@/context/language"
+import {
+  diagnosisModeHint,
+  diagnosisModeLabel,
+  diagnosisOutcome,
+  diagnosisSeverityLabel,
+  diagnosisSourceLabel,
+  diagnosisStatusLabel,
+  diagnosisSyntaxMessage,
+  diagnosisTemplateMessage,
+  type DiagnosisMode,
+  type DiagnosisSeverity,
+} from "./diagnostics-presentation"
+import { MEMORY_RECALL_EVIDENCE_VIEW_ID } from "./navigation"
+import { DiagnosticSourceFrame } from "./diagnostic-source-frame"
+
+/** Independent, read-only partitions retain their last successful values until scope reset. */
+export function createWorkbenchReads<Key extends string>(keys: readonly Key[]) {
+  const [state, setState] = createStore({
+    parts: keys.map((key) => ({ key, loaded: false, fresh: false, error: "", readAt: "" })),
+  })
+  const index = (key: Key) => keys.indexOf(key)
+  return {
+    parts: state.parts,
+    loaded: () => state.parts.some((part) => part.loaded),
+    fresh: () => state.parts.every((part) => part.fresh),
+    reset: () => keys.forEach((_, i) => setState("parts", i, { loaded: false, fresh: false, error: "", readAt: "" })),
+    invalidate: () => keys.forEach((_, i) => setState("parts", i, "fresh", false)),
+    async read<Value>(
+      key: Key,
+      action: () => Promise<Value>,
+      commit: (value: Value) => void,
+      isCurrent: () => boolean,
+    ) {
+      setState("parts", index(key), { fresh: false, error: "" })
+      try {
+        const value = await action()
+        if (!isCurrent()) return
+        commit(value)
+        setState("parts", index(key), { loaded: true, fresh: true, error: "", readAt: new Date().toISOString() })
+      } catch (error) {
+        if (isCurrent()) setState("parts", index(key), { fresh: false, error: publicErrorMessage(error) })
+      }
+    },
+  }
+}
+
+export function WorkbenchReadStatus<Key extends string>(props: {
+  reads: ReturnType<typeof createWorkbenchReads<Key>>
+  loading: boolean
+  acknowledged?: boolean
+  scope?: string
+  label: (key: Key) => string
+  retry: (key: Key) => void
+}) {
+  const language = useLanguage()
+  const freshness = () =>
+    language.locale().startsWith("zh")
+      ? { title: "来源与新鲜度", fresh: "当前读取", stale: "需重新读取" }
+      : { title: "Sources and freshness", fresh: "Current read", stale: "Read again" }
+  const lastRead = () =>
+    props.reads.parts
+      .map((part) => part.readAt)
+      .filter(Boolean)
+      .sort()
+      .at(-1)
+  return (
+    <>
+      <ManagementStatus loading={props.loading} initialLoading={!props.reads.loaded()} scope={props.scope} />
+      <Show when={props.reads.loaded()}>
+        <details class="arforge-management-freshness">
+          <summary>
+            {freshness().title} ·{" "}
+            <Show when={lastRead()}>
+              {(value) => <time dateTime={value()}>{new Date(value()).toLocaleString(language.intl())}</time>}
+            </Show>
+            <Show when={!props.reads.fresh()}> · {freshness().stale}</Show>
+          </summary>
+          <dl>
+            <For each={props.reads.parts}>
+              {(part) => (
+                <div>
+                  <dt>{props.label(part.key)}</dt>
+                  <dd>
+                    {part.fresh ? freshness().fresh : freshness().stale} ·{" "}
+                    <Show when={part.readAt}>
+                      {(value) => <time dateTime={value()}>{new Date(value()).toLocaleString(language.intl())}</time>}
+                    </Show>
+                  </dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        </details>
+      </Show>
+      <For each={props.reads.parts}>
+        {(part) => (
+          <Show when={part.error}>
+            <ManagementStatus
+              scope={props.label(part.key)}
+              error={part.error}
+              lastRead={part.readAt}
+              acknowledged={props.acknowledged}
+              partial={props.reads.loaded()}
+              loading={false}
+              onRetry={props.loading ? undefined : () => props.retry(part.key)}
+            />
+          </Show>
+        )}
+      </For>
+    </>
+  )
+}
+
+export function useWorkbenchWriteReason() {
+  const language = useLanguage()
+  return (busy: boolean, fresh: boolean) =>
+    busy
+      ? language.locale().startsWith("zh")
+        ? "正在处理，请等待当前操作完成。"
+        : "Wait for the current operation to finish."
+      : !fresh
+        ? language.locale().startsWith("zh")
+          ? "请先刷新或重试读取，确认当前数据后再更改。"
+          : "Refresh or retry the reads before changing this data."
+        : undefined
+}
+
+function WorkbenchBusy(props: { when: boolean }) {
+  return (
+    <Show when={props.when}>
+      <span class="workbench-detail-busy" aria-hidden="true">
+        <Spinner />
+      </span>
+    </Show>
+  )
+}
 
 type LocationInput = {
   location: {
@@ -19,9 +165,41 @@ const copy = {
     diagnostics: "Diagnostics workbench",
     diagnosticsHelp: "Explicit read-only checks. No model call, file mutation, or release approval is performed.",
     multimodal: "Multimodal",
+    mode: "Check mode",
+    modeError: "Error / document",
+    modeFrontend: "Frontend HTML / Vue",
+    modeJavaScript: "JavaScript",
+    modeHelp: "Choose the check that matches the file. Every mode is local and read-only.",
     file: "Image or document path",
     extracted: "Extracted error text (optional)",
     run: "Run diagnosis",
+    cancelDiagnosis: "Cancel check",
+    diagnosisCancelled: "Check cancelled. No file was changed.",
+    diagnosisResult: "Diagnosis result",
+    diagnosisPath: "Path",
+    diagnosisSource: "Source",
+    diagnosisChecks: "Checks",
+    diagnosisSignals: "signals",
+    diagnosisIssues: "Findings",
+    diagnosisSuggestions: "Next steps",
+    diagnosisNoIssues: "No findings were reported by this deterministic check.",
+    diagnosisRaw: "Raw evidence (advanced)",
+    diagnosisLocalOnly: "Local only",
+    yes: "yes",
+    no: "no",
+    diagnosisModelCalls: "Model calls",
+    diagnosisNotChecked: "External references are listed but not fetched.",
+    assetPreviewTitle: "External asset localization preview",
+    assetPreviewHint:
+      "Read-only discovery shows the exact request fingerprint; no network request, file write, or approval is performed.",
+    assetPreviewReady: "Ready for a later explicit approval",
+    assetPreviewNone: "No external assets need localization",
+    assetPreviewBlocked: "Preview unavailable",
+    assetPreviewDigest: "Discovery fingerprint",
+    assetPreviewScope: "External requests",
+    assetPreviewReferences: "References",
+    assetPreviewNoExecution:
+      "This is only a preview. Fetching and writing remain closed until the same ActionGateway approval path is available.",
     repo: "Repo Scale",
     repoPath: "Repository path (relative to the current workspace)",
     repoPathHelp: "Use a project subdirectory instead of scanning a broad user-home folder.",
@@ -67,10 +245,10 @@ const copy = {
     actualRecallEvidence: "Actual Session recall evidence",
     actualRecallEvidenceHelp:
       "Immutable events written after context-size checks and immediately before the provider call. They contain IDs, scores, and digests—not message or memory content.",
-    contextFusionEvidence: "Actual dual-runtime context fusion",
+    contextFusionEvidence: "Actual context assembly evidence",
     contextFusionEvidenceHelp:
-      "One immutable provider-bound event proves whether TypeScript memory/learning and the Python Evolution Sidecar participated in the same model turn. Unavailable components are shown as degraded instead of being reported as success.",
-    fusionNoEvidence: "This Session has no recorded dual-runtime context preparation yet.",
+      "One immutable provider-bound event proves which TypeScript memory, learning, and governed-evolution contributions were assembled for the same model turn. Unavailable components are shown as degraded instead of being reported as success.",
+    fusionNoEvidence: "This Session has no recorded context assembly yet.",
     fusionHealthy: "All runtime contributions prepared",
     fusionDegraded: "Provider call continued with a degraded contribution",
     fusionMemory: "Memory",
@@ -80,7 +258,7 @@ const copy = {
     fusionCandidates: "Candidates",
     fusionActiveCandidates: "Active candidates",
     fusionInjectedCandidates: "Injected candidates",
-    fusionBridge: "Bridge protocol",
+    fusionBridge: "Assembly protocol",
     combinedDigest: "Combined context digest",
     recallNoSession: "Open Settings from a Session to inspect its actual recall evidence.",
     recallNoEvidence: "This Session has no recorded memory-context preparation yet.",
@@ -163,9 +341,39 @@ const copy = {
     diagnostics: "诊断工作台",
     diagnosticsHelp: "仅在明确点击后执行只读检查；不会调用模型、修改文件或生成发布批准。",
     multimodal: "Multimodal",
+    mode: "检查模式",
+    modeError: "错误 / 文档",
+    modeFrontend: "前端 HTML / Vue",
+    modeJavaScript: "JavaScript",
+    modeHelp: "选择与文件匹配的检查。所有模式均在本机只读执行。",
     file: "图片或文档路径",
     extracted: "已提取的错误文本（可选）",
     run: "运行诊断",
+    cancelDiagnosis: "取消检查",
+    diagnosisCancelled: "检查已取消，未修改任何文件。",
+    diagnosisResult: "诊断结果",
+    diagnosisPath: "路径",
+    diagnosisSource: "来源",
+    diagnosisChecks: "检查项",
+    diagnosisSignals: "条信号",
+    diagnosisIssues: "发现项",
+    diagnosisSuggestions: "下一步",
+    diagnosisNoIssues: "本次确定性检查没有报告发现项。",
+    diagnosisRaw: "原始证据（高级）",
+    diagnosisLocalOnly: "仅本机",
+    yes: "是",
+    no: "否",
+    diagnosisModelCalls: "模型调用",
+    diagnosisNotChecked: "外部引用仅列出，不会联网获取。",
+    assetPreviewTitle: "外部资源本地化预览",
+    assetPreviewHint: "只读发现会显示精确请求指纹；不会联网、写入文件或产生审批。",
+    assetPreviewReady: "可等待后续明确审批",
+    assetPreviewNone: "没有需要本地化的外部资源",
+    assetPreviewBlocked: "预览不可用",
+    assetPreviewDigest: "发现指纹",
+    assetPreviewScope: "外部请求",
+    assetPreviewReferences: "引用",
+    assetPreviewNoExecution: "这只是预览。只有同一 ActionGateway 审批路径可用后，才会开放获取与写入。",
     repo: "Repo Scale",
     repoPath: "仓库路径（相对于当前工作区）",
     repoPathHelp: "当前范围较大时请填写项目子目录，避免扫描整个用户主目录。",
@@ -211,10 +419,10 @@ const copy = {
     actualRecallEvidence: "真实 Session 召回证据",
     actualRecallEvidenceHelp:
       "上下文容量检查通过后、调用模型提供商前立即写入的不可变事件；仅保存 ID、分数和摘要，不复制消息或记忆正文。",
-    contextFusionEvidence: "真实双运行时上下文融合",
+    contextFusionEvidence: "真实上下文组装证据",
     contextFusionEvidenceHelp:
-      "一条绑定模型调用的不可变事件，证明 TypeScript 记忆/学习与 Python 进化 Sidecar 是否共同参与同一次模型 turn；不可用组件会明确标记为降级，不会伪装成功。",
-    fusionNoEvidence: "该 Session 尚无双运行时上下文准备记录。",
+      "一条绑定模型调用的不可变事件，证明 TypeScript 记忆、学习和受控进化为同一次模型调用实际组装了哪些内容；不可用组件会明确标记为降级，不会伪装成功。",
+    fusionNoEvidence: "该 Session 尚无上下文组装记录。",
     fusionHealthy: "全部运行时贡献均已准备",
     fusionDegraded: "模型调用在部分贡献降级后继续",
     fusionMemory: "记忆",
@@ -224,7 +432,7 @@ const copy = {
     fusionCandidates: "候选数",
     fusionActiveCandidates: "活动候选数",
     fusionInjectedCandidates: "已注入候选数",
-    fusionBridge: "Bridge 协议",
+    fusionBridge: "组装协议",
     combinedDigest: "融合上下文摘要",
     recallNoSession: "请从一个会话内打开设置，以查看该会话的真实召回证据。",
     recallNoEvidence: "当前会话尚无已记录的记忆上下文准备事件。",
@@ -305,9 +513,39 @@ const copy = {
     diagnostics: "診斷工作台",
     diagnosticsHelp: "僅在明確點擊後執行唯讀檢查；不會呼叫模型、修改檔案或產生發佈批准。",
     multimodal: "Multimodal",
+    mode: "檢查模式",
+    modeError: "錯誤 / 文件",
+    modeFrontend: "前端 HTML / Vue",
+    modeJavaScript: "JavaScript",
+    modeHelp: "選擇與文件匹配的檢查。所有模式均在本機唯讀執行。",
     file: "圖片或文件路徑",
     extracted: "已擷取的錯誤文字（可選）",
     run: "執行診斷",
+    cancelDiagnosis: "取消檢查",
+    diagnosisCancelled: "檢查已取消，未修改任何檔案。",
+    diagnosisResult: "診斷結果",
+    diagnosisPath: "路徑",
+    diagnosisSource: "來源",
+    diagnosisChecks: "檢查項",
+    diagnosisSignals: "個訊號",
+    diagnosisIssues: "發現項",
+    diagnosisSuggestions: "下一步",
+    diagnosisNoIssues: "本次確定性檢查沒有報告發現項。",
+    diagnosisRaw: "原始證據（進階）",
+    diagnosisLocalOnly: "僅本機",
+    yes: "是",
+    no: "否",
+    diagnosisModelCalls: "模型呼叫",
+    diagnosisNotChecked: "外部引用僅列出，不會聯網取得。",
+    assetPreviewTitle: "外部資源本地化預覽",
+    assetPreviewHint: "唯讀發現會顯示精確請求指紋；不會聯網、寫入檔案或產生審批。",
+    assetPreviewReady: "可等待後續明確審批",
+    assetPreviewNone: "沒有需要本地化的外部資源",
+    assetPreviewBlocked: "預覽不可用",
+    assetPreviewDigest: "發現指紋",
+    assetPreviewScope: "外部請求",
+    assetPreviewReferences: "引用",
+    assetPreviewNoExecution: "這只是預覽。只有同一 ActionGateway 審批路徑可用後，才會開放取得與寫入。",
     repo: "Repo Scale",
     repoPath: "儲存庫路徑（相對於目前工作區）",
     repoPathHelp: "目前範圍較大時請填寫專案子目錄，避免掃描整個使用者主目錄。",
@@ -353,10 +591,10 @@ const copy = {
     actualRecallEvidence: "真實 Session 召回證據",
     actualRecallEvidenceHelp:
       "上下文容量檢查通過後、呼叫模型提供商前立即寫入的不可變事件；僅儲存 ID、分數和摘要，不複製訊息或記憶正文。",
-    contextFusionEvidence: "真實雙執行時上下文融合",
+    contextFusionEvidence: "真實上下文組裝證據",
     contextFusionEvidenceHelp:
-      "一條綁定模型呼叫的不可變事件，證明 TypeScript 記憶/學習與 Python 進化 Sidecar 是否共同參與同一次模型 turn；不可用元件會明確標記為降級，不會偽裝成功。",
-    fusionNoEvidence: "此 Session 尚無雙執行時上下文準備記錄。",
+      "一條綁定模型呼叫的不可變事件，證明 TypeScript 記憶、學習與受控進化為同一次模型呼叫實際組裝了哪些內容；不可用元件會明確標記為降級，不會偽裝成功。",
+    fusionNoEvidence: "此 Session 尚無上下文組裝記錄。",
     fusionHealthy: "全部執行時貢獻均已準備",
     fusionDegraded: "模型呼叫在部分貢獻降級後繼續",
     fusionMemory: "記憶",
@@ -366,7 +604,7 @@ const copy = {
     fusionCandidates: "候選數",
     fusionActiveCandidates: "活動候選數",
     fusionInjectedCandidates: "已注入候選數",
-    fusionBridge: "Bridge 協定",
+    fusionBridge: "組裝協定",
     combinedDigest: "融合上下文摘要",
     recallNoSession: "請從一個 Session 內開啟設定，以查看該 Session 的真實召回證據。",
     recallNoEvidence: "目前 Session 尚無已記錄的記憶上下文準備事件。",
@@ -445,17 +683,236 @@ const copy = {
   },
 } as const
 
-type Copy = (typeof copy)["en"]
+type Copy = { readonly [Key in keyof (typeof copy)["en"]]: string }
 const useCopy = () => {
   const language = useLanguage()
   return () => copy[language.locale() as keyof typeof copy] ?? copy.en
 }
 
 function Result(props: { value: unknown }) {
+  const c = useCopy()
   return (
-    <pre class="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-background-stronger p-3 text-11-regular text-text-weak">
-      {JSON.stringify(props.value, null, 2)}
-    </pre>
+    <details class="arforge-management-raw-details">
+      <summary>{c().diagnosisRaw}</summary>
+      <pre class="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-background-stronger p-3 text-11-regular text-text-weak">
+        {JSON.stringify(props.value, null, 2)}
+      </pre>
+    </details>
+  )
+}
+
+type DiagnosisResult = Awaited<ReturnType<OperationsApi["diagnostics"]["diagnose"]>>
+
+function DiagnosisResultView(props: { value: DiagnosisResult; locale: Locale; copy: Copy }) {
+  const result = props.value
+  const frontend = result.frontend
+  const issues = frontend?.issues ?? []
+  const mode = result.mode as DiagnosisMode
+  const outcome = diagnosisOutcome(result)
+  return (
+    <section
+      class="flex flex-col gap-3 rounded-md border border-border-weak-base bg-background-base p-3"
+      data-testid="diagnostics-result"
+      aria-live="polite"
+    >
+      <header class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-13-medium text-text-strong">{props.copy.diagnosisResult}</h4>
+          <p class="text-11-regular text-text-weak">{diagnosisModeLabel(mode, props.locale)}</p>
+        </div>
+        <span
+          class={
+            outcome === "passed"
+              ? "rounded-full bg-v2-state-bg-success px-2 py-1 text-11-medium text-text-strong"
+              : "rounded-full bg-v2-state-bg-warning px-2 py-1 text-11-medium text-text-strong"
+          }
+          data-testid="diagnostics-status"
+        >
+          {diagnosisStatusLabel(outcome, props.locale)}
+        </span>
+      </header>
+      <dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-11-regular text-text-weak">
+        <div>
+          <dt class="text-text-subtle">{props.copy.diagnosisPath}</dt>
+          <dd class="break-all">{result.path}</dd>
+        </div>
+        <div>
+          <dt class="text-text-subtle">{props.copy.diagnosisSource}</dt>
+          <dd>{diagnosisSourceLabel(result.source.type, props.locale)}</dd>
+        </div>
+        <div>
+          <dt class="text-text-subtle">{props.copy.diagnosisChecks}</dt>
+          <dd>
+            {frontend
+              ? `${issues.length + Number(frontend.syntax?.status === "error") + Number(frontend.templateSyntax?.status === "error")} ${props.copy.diagnosisIssues}`
+              : `${result.summary.signals} ${props.copy.diagnosisSignals}`}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-text-subtle">{props.copy.diagnosisLocalOnly}</dt>
+          <dd>{result.localOnly ? props.copy.yes : props.copy.no}</dd>
+        </div>
+        <div>
+          <dt class="text-text-subtle">{props.copy.diagnosisModelCalls}</dt>
+          <dd>{result.modelCalls}</dd>
+        </div>
+        <Show when={result.source.textSha256}>
+          {(digest) => (
+            <div class="col-span-full min-w-0">
+              <dt class="text-text-subtle">
+                {props.locale === "zh"
+                  ? "受检文本 SHA-256"
+                  : props.locale === "zht"
+                    ? "受檢文字 SHA-256"
+                    : "Analyzed text SHA-256"}
+              </dt>
+              <dd><code dir="ltr" class="break-all" data-testid="diagnostics-text-digest">{digest()}</code></dd>
+            </div>
+          )}
+        </Show>
+      </dl>
+      <Show when={result.source.error}>{(error) => <p class="text-11-regular text-text-danger">{error()}</p>}</Show>
+      <Show when={result.warnings.length}>
+        <ul class="list-disc space-y-1 pl-4 text-11-regular text-text-weak">
+          <For each={result.warnings}>{(warning) => <li>{warning}</li>}</For>
+        </ul>
+      </Show>
+      <Show when={frontend?.syntax}>
+        {(syntax) => (
+          <>
+            <p
+              class={syntax().status === "error" ? "text-12-regular text-text-danger" : "text-12-regular text-text-weak"}
+              data-testid="diagnostics-syntax"
+            >
+              {diagnosisSyntaxMessage(syntax(), props.locale, frontend?.mode)}
+            </p>
+            <DiagnosticSourceFrame
+              source={result.source}
+              syntax={syntax()}
+              kind={frontend?.mode === "frontend" ? "inline" : "javascript"}
+              locale={props.locale}
+            />
+          </>
+        )}
+      </Show>
+      <Show when={frontend?.templateSyntax}>
+        {(syntax) => (
+          <>
+            <p
+              class={syntax().status === "error" ? "text-12-regular text-text-danger" : "text-12-regular text-text-weak"}
+              data-testid="diagnostics-template-syntax"
+            >
+              {diagnosisTemplateMessage(syntax(), props.locale)}
+            </p>
+            <DiagnosticSourceFrame source={result.source} syntax={syntax()} kind="template" locale={props.locale} />
+          </>
+        )}
+      </Show>
+      <Show when={frontend}>
+        <div class="flex flex-col gap-2" data-testid="diagnostics-findings">
+          <Show when={issues.length > 0 || (!frontend?.syntax && !frontend?.templateSyntax)}>
+            <h5 class="text-12-medium text-text-strong">
+              {props.copy.diagnosisIssues} ({issues.length})
+            </h5>
+            <Show
+              when={issues.length > 0}
+              fallback={<p class="text-11-regular text-text-weak">{props.copy.diagnosisNoIssues}</p>}
+            >
+              <ul class="flex flex-col gap-1">
+                <For each={issues.slice(0, 20)}>
+                  {(issue) => (
+                    <li class="text-11-regular text-text-weak">
+                      <span class="text-text-strong">
+                        {diagnosisSeverityLabel(issue.severity as DiagnosisSeverity, props.locale)}:
+                      </span>{" "}
+                      {issue.message}
+                      <Show when={issue.line !== undefined}> · {issue.line}</Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          </Show>
+          <Show when={frontend?.externalAssets.length}>
+            <p class="text-11-regular text-text-weak">{props.copy.diagnosisNotChecked}</p>
+          </Show>
+          <Show when={frontend?.assetLocalizationPreview}>
+            {(preview) => (
+              <article
+                class="flex flex-col gap-2 rounded-md border border-border-weak-base bg-background-stronger p-2"
+                data-testid="asset-localization-preview"
+              >
+                <div>
+                  <h5 class="text-12-medium text-text-strong">{props.copy.assetPreviewTitle}</h5>
+                  <p class="text-11-regular text-text-weak">{props.copy.assetPreviewHint}</p>
+                </div>
+                <dl class="grid grid-cols-2 gap-x-3 gap-y-1 text-11-regular text-text-weak">
+                  <div>
+                    <dt class="text-text-subtle">{props.copy.status}</dt>
+                    <dd>
+                      {preview().status === "ready"
+                        ? props.copy.assetPreviewReady
+                        : preview().status === "none"
+                          ? props.copy.assetPreviewNone
+                          : props.copy.assetPreviewBlocked}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt class="text-text-subtle">{props.copy.assetPreviewScope}</dt>
+                    <dd>{preview().networkScopeCount}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-text-subtle">{props.copy.assetPreviewReferences}</dt>
+                    <dd>{preview().references.length}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-text-subtle">{props.copy.diagnosisPath}</dt>
+                    <dd class="break-all">{preview().htmlResource}</dd>
+                  </div>
+                </dl>
+                <Show when={preview().discoveryDigest}>
+                  {(digest) => (
+                    <p class="break-all text-11-regular text-text-weak">
+                      <span class="text-text-subtle">{props.copy.assetPreviewDigest}: </span>
+                      <span title={digest()}>{digest()}</span>
+                    </p>
+                  )}
+                </Show>
+                <Show when={preview().references.length > 0}>
+                  <ul class="flex flex-col gap-1 text-11-regular text-text-weak">
+                    <For each={preview().references.slice(0, 8)}>
+                      {(reference) => (
+                        <li class="break-all">
+                          {reference.kind}: {reference.url}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+                <Show when={preview().reason}>
+                  {(reason) => <p class="text-11-regular text-text-weak">{reason()}</p>}
+                </Show>
+                <p class="text-11-regular text-text-subtle">{props.copy.assetPreviewNoExecution}</p>
+              </article>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={result.suggestions.length > 0}>
+        <div class="text-11-regular text-text-weak">
+          <p class="text-text-subtle">{props.copy.diagnosisSuggestions}</p>
+          <ul class="list-disc pl-4">
+            <For each={result.suggestions.slice(0, 5)}>{(suggestion) => <li>{suggestion}</li>}</For>
+          </ul>
+        </div>
+      </Show>
+      <details>
+        <summary class="cursor-pointer text-11-medium text-text-weak">{props.copy.diagnosisRaw}</summary>
+        <div class="mt-2">
+          <Result value={result} />
+        </div>
+      </details>
+    </section>
   )
 }
 
@@ -465,35 +922,282 @@ export function DiagnosticsWorkbench(props: {
   ready: () => boolean
 }) {
   const c = useCopy()
-  type Diagnosis = Awaited<ReturnType<OperationsApi["diagnostics"]["diagnose"]>>
   type Repo = Awaited<ReturnType<OperationsApi["agentCapabilities"]["repoScale"]>>["data"]
   type Quality = Awaited<ReturnType<OperationsApi["agentCapabilities"]["qualityAssess"]>>["data"]
+  type Query = "diagnosis" | "repo" | "quality"
+  type Input = "filename" | "extractedText" | "diagnosisMode" | "repoPath" | "repoQuery" | "qualityFiles" | "patchText"
+  const queries: readonly Query[] = ["diagnosis", "repo", "quality"]
+  const language = useLanguage()
+  const locale = () => language.locale() as Locale
   const [state, setState] = createStore({
-    loading: "",
-    error: "",
+    loading: { diagnosis: false, repo: false, quality: false },
+    errors: { diagnosis: "", repo: "", quality: "" },
+    notice: "",
     repoPath: ".",
     filename: "",
     extractedText: "",
+    diagnosisMode: "error" as DiagnosisMode,
     repoQuery: "",
     qualityFiles: "",
     patchText: "",
-    diagnosis: undefined as Diagnosis | undefined,
     repo: undefined as Repo | undefined,
     quality: undefined as Quality | undefined,
   })
-  const run = async (kind: string, action: () => Promise<void>) => {
-    if (!props.ready() || state.loading) return
-    setState({ loading: kind, error: "" })
+  const [diagnosis, setDiagnosis] = createSignal<DiagnosisResult>()
+  const activeReads: Partial<Record<Query, AbortController>> = {}
+  const locationScopeKey = () => {
+    const value = props.location().location
+    return value.directory + "\u0000" + (value.workspace ?? "")
+  }
+  const scopeGuard = createScopeRequestGuard(locationScopeKey)
+  const retire = (kind: Query) => {
+    const controller = activeReads[kind]
+    delete activeReads[kind]
+    controller?.abort()
+  }
+  const reset = (kind: Query) => {
+    retire(kind)
+    if (kind === "diagnosis") {
+      setDiagnosis(undefined)
+      setState("notice", "")
+    } else {
+      setState(kind, undefined)
+    }
+    setState("loading", kind, false)
+    setState("errors", kind, "")
+  }
+  onCleanup(() => {
+    scopeGuard.invalidate()
+    queries.forEach(retire)
+  })
+  const changeQuery = <K extends Input,>(kind: Query, field: K, value: typeof state[K]) => {
+    if (state[field] !== value) reset(kind)
+    setState(field, value)
+  }
+  const run = async <T,>(
+    kind: Query,
+    read: (api: OperationsApi, location: LocationInput, signal: AbortSignal) => Promise<T>,
+    commit: (result: T) => void,
+  ) => {
+    if (!props.ready() || activeReads[kind]) return
+    const source = props.api()
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
+    const controller = new AbortController()
+    activeReads[kind] = controller
+    const current = () => activeReads[kind] === controller && props.ready() && props.api() === source &&
+      scopeGuard.isCurrent(request)
+    setState("loading", kind, true)
+    setState("errors", kind, "")
+    if (kind === "diagnosis") setState("notice", "")
     try {
-      await action()
+      const result = await read(source, requestedLocation, controller.signal)
+      if (current()) commit(result)
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (current()) setState("errors", kind, publicErrorMessage(error))
     } finally {
-      setState("loading", "")
+      if (activeReads[kind] === controller) {
+        delete activeReads[kind]
+        setState("loading", kind, false)
+      }
     }
   }
+  const cancelDiagnosis = () => {
+    if (!activeReads.diagnosis) return
+    retire("diagnosis")
+    setState("loading", "diagnosis", false)
+    setState("notice", c().diagnosisCancelled)
+  }
+  createEffect(
+    on(
+      [props.ready, props.api, locationScopeKey],
+      () => {
+        scopeGuard.invalidate()
+        queries.forEach(reset)
+      },
+      { defer: true },
+    ),
+  )
+  const runDiagnosis = () => {
+    const filename = state.filename.trim()
+    if (!filename) return
+    const extractedText = state.extractedText
+    const mode = state.diagnosisMode
+    void run("diagnosis", (api, location, signal) =>
+      api.diagnostics.diagnose(
+        {
+          ...location,
+          filename,
+          ...(extractedText ? { extractedText } : {}),
+          limit: 20,
+          mode,
+        },
+        { signal },
+      ), setDiagnosis)
+  }
+  const runRepo = () => {
+    const path = state.repoPath.trim() || "."
+    const query = state.repoQuery.trim()
+    void run("repo", (api, location, signal) =>
+      api.agentCapabilities.repoScale(
+        {
+          ...location,
+          path,
+          ...(query ? { query } : {}),
+          maxFiles: 5_000,
+          limit: 30,
+        },
+        { signal },
+      ), (result) => setState("repo", result.data))
+  }
+  const runQuality = () => {
+    const files = state.qualityFiles.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+    const patchText = state.patchText
+    void run("quality", (api, location, signal) =>
+      api.agentCapabilities.qualityAssess(
+        {
+          ...location,
+          ...(files.length ? { files } : {}),
+          ...(patchText ? { patchText } : {}),
+        },
+        { signal },
+      ), (result) => setState("quality", result.data))
+  }
+  const taskCopy = () =>
+    language.locale().startsWith("zh")
+      ? { loaded: "当前来源已有结果", ready: "按需运行原查询；不表示已验证通过" }
+      : { loaded: "Results available for this source", ready: "Run the existing query on demand; not yet verified" }
+  const formTasks: ManagementTask[] = [
+    {
+      id: "diagnosis",
+      title: () => c().multimodal,
+      description: () => (diagnosis() ? taskCopy().loaded : taskCopy().ready),
+      render: () => (
+        <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3" aria-busy={state.loading.diagnosis}>
+          <h3 class="text-text-strong arforge-management-section-title">{c().multimodal}</h3>
+          <label class="flex flex-col gap-1  text-text-weak arforge-management-copy">
+            <span>{c().mode}</span>
+            <select
+              class="rounded-md border border-border-weak-base bg-background-base p-2  text-text-strong arforge-management-field"
+              aria-label={c().mode}
+              data-testid="diagnostics-mode"
+              value={state.diagnosisMode}
+              disabled={!props.ready()}
+              onChange={(event) => changeQuery("diagnosis", "diagnosisMode", event.currentTarget.value as DiagnosisMode)}
+            >
+              <option value="error">{c().modeError}</option>
+              <option value="frontend">{c().modeFrontend}</option>
+              <option value="javascript">{c().modeJavaScript}</option>
+            </select>
+          </label>
+          <p class="text-text-weak arforge-management-copy" data-testid="diagnostics-mode-help">
+            {c().modeHelp} {diagnosisModeHint(state.diagnosisMode, locale())}
+          </p>
+          <TextField
+            label={c().file}
+            placeholder={state.diagnosisMode === "frontend" ? "index.html / src/App.vue" : undefined}
+            value={state.filename}
+            onChange={(value) => changeQuery("diagnosis", "filename", value)}
+          />
+          <textarea
+            class="min-h-24 rounded-md border border-border-weak-base bg-background-base p-3 arforge-management-field"
+            aria-label={c().extracted}
+            placeholder={c().extracted}
+            value={state.extractedText}
+            onInput={(event) => changeQuery("diagnosis", "extractedText", event.currentTarget.value)}
+          />
+          <div class="flex flex-wrap gap-2">
+            <Button
+              size="small"
+              variant="secondary"
+              disabled={!props.ready() || !state.filename.trim() || state.loading.diagnosis}
+              onClick={runDiagnosis}
+            >
+              <WorkbenchBusy when={state.loading.diagnosis} />
+              {state.loading.diagnosis ? c().running : c().run}
+            </Button>
+            <Show when={state.loading.diagnosis}>
+              <Button size="small" variant="ghost" onClick={cancelDiagnosis} data-testid="diagnostics-cancel">
+                {c().cancelDiagnosis}
+              </Button>
+            </Show>
+          </div>
+          <ManagementStatus
+            loading={state.loading.diagnosis}
+            initialLoading={!diagnosis()}
+            error={state.errors.diagnosis}
+            notice={state.notice}
+            onRetry={props.ready() && !state.loading.diagnosis && state.filename.trim() ? runDiagnosis : undefined}
+          />
+          <Show when={diagnosis()} keyed>
+            {(value) => <DiagnosisResultView value={value} locale={locale()} copy={c()} />}
+          </Show>
+        </article>
+      ),
+    },
+    {
+      id: "repo",
+      title: () => c().repo,
+      description: () => (state.repo ? taskCopy().loaded : taskCopy().ready),
+      render: () => (
+        <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3" aria-busy={state.loading.repo}>
+          <h3 class="text-text-strong arforge-management-section-title">{c().repo}</h3>
+          <TextField label={c().repoPath} value={state.repoPath} onChange={(value) => changeQuery("repo", "repoPath", value)} />
+          <p class="text-text-weak arforge-management-copy">{c().repoPathHelp}</p>
+          <TextField label={c().repoQuery} value={state.repoQuery} onChange={(value) => changeQuery("repo", "repoQuery", value)} />
+          <Button size="small" variant="secondary" disabled={!props.ready() || state.loading.repo} onClick={runRepo}>
+            <WorkbenchBusy when={state.loading.repo} />
+            {state.loading.repo ? c().running : c().scan}
+          </Button>
+          <ManagementStatus
+            loading={state.loading.repo}
+            initialLoading={!state.repo}
+            error={state.errors.repo}
+            onRetry={props.ready() && !state.loading.repo ? runRepo : undefined}
+          />
+          <Show when={state.repo}>{(value) => <Result value={value()} />}</Show>
+        </article>
+      ),
+    },
+    {
+      id: "quality",
+      title: () => c().quality,
+      description: () => (state.quality ? taskCopy().loaded : taskCopy().ready),
+      render: () => (
+        <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3" aria-busy={state.loading.quality}>
+          <h3 class="text-text-strong arforge-management-section-title">{c().quality}</h3>
+          <textarea
+            class="min-h-20 rounded-md border border-border-weak-base bg-background-base p-3 arforge-management-field"
+            aria-label={c().files}
+            placeholder={c().files}
+            value={state.qualityFiles}
+            onInput={(event) => changeQuery("quality", "qualityFiles", event.currentTarget.value)}
+          />
+          <textarea
+            class="min-h-24 rounded-md border border-border-weak-base bg-background-base p-3 arforge-management-field"
+            aria-label={c().patch}
+            placeholder={c().patch}
+            value={state.patchText}
+            onInput={(event) => changeQuery("quality", "patchText", event.currentTarget.value)}
+          />
+          <Button size="small" variant="secondary" disabled={!props.ready() || state.loading.quality} onClick={runQuality}>
+            <WorkbenchBusy when={state.loading.quality} />
+            {state.loading.quality ? c().running : c().assess}
+          </Button>
+          <ManagementStatus
+            loading={state.loading.quality}
+            initialLoading={!state.quality}
+            error={state.errors.quality}
+            onRetry={props.ready() && !state.loading.quality ? runQuality : undefined}
+          />
+          <Show when={state.quality}>{(value) => <Result value={value()} />}</Show>
+        </article>
+      ),
+    },
+  ]
   return (
     <section
+      data-workbench-detail=""
       class="flex flex-col gap-4 rounded-lg border border-border-weak-base p-4"
       data-testid="diagnostics-workbench"
     >
@@ -501,110 +1205,12 @@ export function DiagnosticsWorkbench(props: {
         <h2 class="text-14-medium text-text-strong">{c().diagnostics}</h2>
         <p class="mt-1 text-12-regular text-text-weak">{c().diagnosticsHelp}</p>
       </header>
-      <Show when={state.error}>
-        <div role="alert" class="rounded-md border border-border-danger p-3 text-12-regular text-text-danger">
-          {state.error}
-        </div>
-      </Show>
-      <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3">
-          <h3 class="text-13-medium text-text-strong">{c().multimodal}</h3>
-          <TextField label={c().file} value={state.filename} onChange={(value) => setState("filename", value)} />
-          <textarea
-            class="min-h-24 rounded-md border border-border-weak-base bg-background-base p-3 text-12-regular"
-            aria-label={c().extracted}
-            placeholder={c().extracted}
-            value={state.extractedText}
-            onInput={(event) => setState("extractedText", event.currentTarget.value)}
-          />
-          <Button
-            size="small"
-            variant="secondary"
-            disabled={!state.filename.trim() || !!state.loading}
-            onClick={() =>
-              void run("diagnosis", async () => {
-                setState(
-                  "diagnosis",
-                  await props.api().diagnostics.diagnose({
-                    ...props.location(),
-                    filename: state.filename.trim(),
-                    ...(state.extractedText ? { extractedText: state.extractedText } : {}),
-                    limit: 20,
-                  }),
-                )
-              })
-            }
-          >
-            {state.loading === "diagnosis" ? c().running : c().run}
-          </Button>
-          <Show when={state.diagnosis}>{(value) => <Result value={value()} />}</Show>
-        </article>
-        <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3">
-          <h3 class="text-13-medium text-text-strong">{c().repo}</h3>
-          <TextField label={c().repoPath} value={state.repoPath} onChange={(value) => setState("repoPath", value)} />
-          <p class="text-11-regular text-text-weak">{c().repoPathHelp}</p>
-          <TextField label={c().repoQuery} value={state.repoQuery} onChange={(value) => setState("repoQuery", value)} />
-          <Button
-            size="small"
-            variant="secondary"
-            disabled={!!state.loading}
-            onClick={() =>
-              void run("repo", async () => {
-                const result = await props.api().agentCapabilities.repoScale({
-                  ...props.location(),
-                  path: state.repoPath.trim() || ".",
-                  ...(state.repoQuery.trim() ? { query: state.repoQuery.trim() } : {}),
-                  maxFiles: 5_000,
-                  limit: 30,
-                })
-                setState("repo", result.data)
-              })
-            }
-          >
-            {state.loading === "repo" ? c().running : c().scan}
-          </Button>
-          <Show when={state.repo}>{(value) => <Result value={value()} />}</Show>
-        </article>
-        <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3">
-          <h3 class="text-13-medium text-text-strong">{c().quality}</h3>
-          <textarea
-            class="min-h-20 rounded-md border border-border-weak-base bg-background-base p-3 text-12-regular"
-            aria-label={c().files}
-            placeholder={c().files}
-            value={state.qualityFiles}
-            onInput={(event) => setState("qualityFiles", event.currentTarget.value)}
-          />
-          <textarea
-            class="min-h-24 rounded-md border border-border-weak-base bg-background-base p-3 text-12-regular"
-            aria-label={c().patch}
-            placeholder={c().patch}
-            value={state.patchText}
-            onInput={(event) => setState("patchText", event.currentTarget.value)}
-          />
-          <Button
-            size="small"
-            variant="secondary"
-            disabled={!!state.loading}
-            onClick={() =>
-              void run("quality", async () => {
-                const files = state.qualityFiles
-                  .split(/\r?\n/)
-                  .map((value) => value.trim())
-                  .filter(Boolean)
-                const result = await props.api().agentCapabilities.qualityAssess({
-                  ...props.location(),
-                  ...(files.length ? { files } : {}),
-                  ...(state.patchText ? { patchText: state.patchText } : {}),
-                })
-                setState("quality", result.data)
-              })
-            }
-          >
-            {state.loading === "quality" ? c().running : c().assess}
-          </Button>
-          <Show when={state.quality}>{(value) => <Result value={value()} />}</Show>
-        </article>
-      </div>
+      <ManagementTasks
+        label={c().diagnostics}
+        scope={locationScopeKey()}
+        scopeLabel={props.location().location.directory}
+        tasks={formTasks}
+      />
     </section>
   )
 }
@@ -614,8 +1220,23 @@ export function MemoryLearningGovernance(props: {
   location: () => LocationInput
   ready: () => boolean
   sessionID?: string
+  openView?: () => string | undefined
+  onOpenViewConsumed?: () => void
 }) {
   const c = useCopy()
+  const language = useLanguage()
+  const readOnlyIdentity = createManagementRecordIdentity()
+  const confirmAction = useConfirmAction()
+  const writeReason = useWorkbenchWriteReason()
+  const reads = createWorkbenchReads([
+    "memory",
+    "conflicts",
+    "learning",
+    "feedback",
+    "feedbackSummary",
+    "history",
+  ] as const)
+  type ReadKey = (typeof reads.parts)[number]["key"]
   type MemoryStatus = Awaited<ReturnType<OperationsApi["memories"]["status"]>>
   type SemanticResults = Awaited<ReturnType<OperationsApi["memories"]["semantic"]>>
   type Governance = Awaited<ReturnType<OperationsApi["memories"]["governancePreview"]>>
@@ -629,6 +1250,8 @@ export function MemoryLearningGovernance(props: {
   type FusionEvidence = Extract<SessionHistory["data"][number], { type: "session.next.context.fusion.prepared" }>
   const [state, setState] = createStore({
     loading: false,
+    saving: false,
+    operation: "",
     error: "",
     notice: "",
     content: "",
@@ -678,116 +1301,262 @@ export function MemoryLearningGovernance(props: {
       .conflictScanSummary.replace("{scanned}", String(value.scanned))
       .replace("{detected}", String(value.detected))
       .replace("{added}", String(value.newCandidates))
-  const refresh = async () => {
+  const locationScopeKey = () => {
+    const value = props.location().location
+    return value.directory + "\u0000" + (value.workspace ?? "")
+  }
+  const scopeGuard = createScopeRequestGuard(() => locationScopeKey() + "\u0000" + (props.sessionID ?? ""))
+  const captureConfirmation = createManagementConfirmationGuard({
+    source: props.api,
+    key: () => `${props.ready()}\u0000${locationScopeKey()}\u0000${props.sessionID ?? ""}`,
+    blocked: () => !props.ready() || state.loading || !reads.fresh(),
+    invalidate: scopeGuard.invalidate,
+  })
+  let previousScopeKey: string | undefined
+  const canWrite = () => props.ready() && !state.loading && reads.fresh()
+  const readLabel = (key: ReadKey) =>
+    key === "memory"
+      ? c().recentMemories
+      : key === "conflicts"
+        ? c().conflictGovernance
+        : key === "learning"
+          ? c().learning
+          : key === "feedback" || key === "feedbackSummary"
+            ? c().feedback
+            : c().contextFusionEvidence
+  const refresh = async (only?: ReadKey) => {
     if (!props.ready() || state.loading) return
-    setState({ loading: true, error: "" })
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
+    const api = props.api()
+    const current = () => scopeGuard.isCurrent(request)
+    const includeClosed = state.showConflictHistory
+    setState("loading", true)
     try {
-      const [memory, conflicts, learning, feedback, feedbackSummary, history] = await Promise.all([
-        props.api().memories.status(props.location()),
-        props.api().memories.conflictList({
-          ...props.location(),
-          ...(state.showConflictHistory ? { includeClosed: "true" as const } : {}),
-          limit: 100,
-        }),
-        props.api().learning.status(props.location()),
-        props.api().feedback.list({ ...props.location(), limit: 50 }),
-        props.api().feedback.summary(props.location()),
-        props.sessionID
-          ? props.api().sessions.history({
-              sessionID: props.sessionID as Parameters<OperationsApi["sessions"]["history"]>[0]["sessionID"],
-              limit: 100,
-            })
-          : Promise.resolve(undefined),
+      await Promise.all([
+        !only || only === "memory"
+          ? reads.read(
+              "memory",
+              () => api.memories.status(requestedLocation),
+              (value) => setState("memory", value),
+              current,
+            )
+          : undefined,
+        !only || only === "conflicts"
+          ? reads.read(
+              "conflicts",
+              () =>
+                api.memories.conflictList({
+                  ...requestedLocation,
+                  ...(includeClosed ? { includeClosed: "true" as const } : {}),
+                  limit: 100,
+                }),
+              (value) => setState("conflicts", value),
+              current,
+            )
+          : undefined,
+        !only || only === "learning"
+          ? reads.read(
+              "learning",
+              () => api.learning.status(requestedLocation),
+              (value) => setState("learning", value),
+              current,
+            )
+          : undefined,
+        !only || only === "feedback"
+          ? reads.read(
+              "feedback",
+              () => api.feedback.list({ ...requestedLocation, limit: 50 }),
+              (value) => setState("feedback", value),
+              current,
+            )
+          : undefined,
+        !only || only === "feedbackSummary"
+          ? reads.read(
+              "feedbackSummary",
+              () => api.feedback.summary(requestedLocation),
+              (value) => setState("feedbackSummary", value),
+              current,
+            )
+          : undefined,
+        !only || only === "history"
+          ? reads.read(
+              "history",
+              () =>
+                props.sessionID
+                  ? api.sessions.history({
+                      sessionID: props.sessionID as Parameters<OperationsApi["sessions"]["history"]>[0]["sessionID"],
+                      limit: 100,
+                    })
+                  : Promise.resolve(undefined),
+              (history) =>
+                setState({
+                  recallEvidence: (history?.data.filter(
+                    (event) => event.type === "session.next.memory.context.prepared",
+                  ) ?? []) as RecallEvidence[],
+                  fusionEvidence: (history?.data.filter(
+                    (event) => event.type === "session.next.context.fusion.prepared",
+                  ) ?? []) as FusionEvidence[],
+                }),
+              current,
+            )
+          : undefined,
       ])
-      setState({
-        memory,
-        conflicts,
-        learning,
-        feedback,
-        feedbackSummary,
-        recallEvidence: (history?.data.filter((event) => event.type === "session.next.memory.context.prepared") ??
-          []) as RecallEvidence[],
-        fusionEvidence: (history?.data.filter((event) => event.type === "session.next.context.fusion.prepared") ??
-          []) as FusionEvidence[],
-      })
-    } catch (error) {
-      setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (current()) setState("loading", false)
     }
   }
-  const mutate = async (action: () => Promise<unknown>, notice: string) => {
-    if (state.loading) return
-    setState({ loading: true, error: "", notice: "" })
+  const mutate = async (
+    action: (location: LocationInput, request: ScopeRequestToken) => Promise<unknown>,
+    notice: string,
+  ) => {
+    if (!canWrite()) return
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
+    setState({ loading: true, saving: true, operation: "write", error: "", notice: "" })
     try {
-      await action()
-      setState("notice", notice)
+      reads.invalidate()
+      await action(requestedLocation, request)
+      if (scopeGuard.isCurrent(request)) setState("notice", notice)
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (scopeGuard.isCurrent(request)) setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (scopeGuard.isCurrent(request)) setState({ loading: false, saving: false, operation: "" })
     }
-    await refresh()
+    if (scopeGuard.isCurrent(request)) await refresh()
   }
   createEffect(
     on(
-      () => props.ready(),
-      (ready) => ready && void refresh(),
+      () =>
+        (props.ready() ? "ready" : "not-ready") + "\u0000" + locationScopeKey() + "\u0000" + (props.sessionID ?? ""),
+      (scopeKey) => {
+        scopeGuard.current()
+        const currentScopeKey = locationScopeKey() + "\u0000" + (props.sessionID ?? "")
+        const scopeChanged = previousScopeKey !== undefined && previousScopeKey !== currentScopeKey
+        previousScopeKey = currentScopeKey
+        if (!props.ready()) {
+          reads.invalidate()
+          setState({ loading: false, saving: false, operation: "" })
+          return
+        }
+        if (scopeChanged) {
+          reads.reset()
+          setState({
+            loading: false,
+            saving: false,
+            operation: "",
+            error: "",
+            notice: "",
+            recallExecuted: false,
+            recallResult: undefined,
+            recallEvidence: [],
+            fusionEvidence: [],
+            conflicts: undefined,
+            memory: undefined,
+            governance: undefined,
+            learning: undefined,
+            feedback: undefined,
+            feedbackSummary: undefined,
+            correctionHistory: undefined,
+            historyMemoryID: "",
+            correctingID: "",
+            reviewingConflictID: "",
+            conflictReason: "",
+            conflictScanNotice: "",
+          })
+        }
+        void refresh()
+      },
     ),
   )
-  const createMemory = () =>
-    void mutate(async () => {
+  const createMemory = () => {
+    const content = state.content
+    const tags = state.tags
+    const importance = state.importance
+    void mutate(async (location, request) => {
       await props.api().memories.create({
-        ...props.location(),
-        content: state.content.trim(),
-        tags: state.tags
+        ...location,
+        content: content.trim(),
+        tags: tags
           .split(",")
           .map((value) => value.trim())
           .filter(Boolean),
-        importance: state.importance,
+        importance,
         source: "user",
         scope: "workspace",
       })
-      setState({ content: "", tags: "" })
+      if (
+        scopeGuard.isCurrent(request) &&
+        state.content === content &&
+        state.tags === tags &&
+        state.importance === importance
+      )
+        setState({ content: "", tags: "" })
     }, c().createMemory)
+  }
   const preview = async () => {
+    if (!props.ready() || state.loading) return
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
     setState({ loading: true, error: "" })
     try {
-      setState("governance", await props.api().memories.governancePreview({ ...props.location(), sampleLimit: 100 }))
+      const governance = await props.api().memories.governancePreview({ ...requestedLocation, sampleLimit: 100 })
+      if (scopeGuard.isCurrent(request)) setState("governance", governance)
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (scopeGuard.isCurrent(request)) setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (scopeGuard.isCurrent(request)) setState("loading", false)
     }
   }
   const inspectRecall = async () => {
     const query = state.recallQuery.trim()
-    if (!query || state.loading) return
+    if (!props.ready() || !query || state.loading) return
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
     setState({ loading: true, error: "", recallExecuted: false, recallResult: undefined })
     try {
       const recallResult = await props.api().memories.semantic({
-        ...props.location(),
+        ...requestedLocation,
         query,
         topK: 5,
         includeGlobal: "true",
         indexLimit: 1_000,
       })
-      setState({ recallResult, recallExecuted: true })
+      if (scopeGuard.isCurrent(request)) setState({ recallResult, recallExecuted: true })
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (scopeGuard.isCurrent(request)) setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (scopeGuard.isCurrent(request)) setState("loading", false)
     }
   }
-  const apply = () => {
-    if (!state.governance || !window.confirm(c().warningApply)) return
-    void mutate(() => props.api().memories.governanceApply(props.location()), c().apply)
+  const apply = async () => {
+    const confirmation = captureConfirmation()
+    const governance = state.governance
+    const requestedLocation = { location: { ...props.location().location } }
+    const isCurrent = () => confirmation.canWrite() && state.governance === governance && !!governance?.candidateCount
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningApply, { isCurrent, danger: true }))) return
+    if (!isCurrent()) return
+    await mutate(() => confirmation.source.memories.governanceApply(requestedLocation), c().apply)
   }
-  const restore = (item: NonNullable<MemoryStatus>["recent"][number]) => {
+  const restore = async (item: NonNullable<MemoryStatus>["recent"][number]) => {
     const source =
       item.source === "quarantined:model" ? "model" : item.source === "quarantined:auto" ? "auto" : undefined
-    if (!source || !window.confirm(c().warningRestore)) return
-    void mutate(() => props.api().memories.update({ ...props.location(), memoryID: item.id, source }), c().restore)
+    if (!source) return
+    const confirmation = captureConfirmation()
+    const originalSource = item.source
+    const payload: Parameters<OperationsApi["memories"]["update"]>[0] = {
+      location: { ...props.location().location },
+      memoryID: item.id,
+      source,
+    }
+    const isCurrent = () =>
+      confirmation.canWrite() &&
+      !!state.memory?.recent.some((value) => value.id === payload.memoryID && value.source === originalSource)
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningRestore, { isCurrent }))) return
+    if (!isCurrent()) return
+    await mutate(() => confirmation.source.memories.update(payload), c().restore)
   }
   const beginCorrection = (item: NonNullable<MemoryStatus>["recent"][number]) => {
     setState({
@@ -803,57 +1572,85 @@ export function MemoryLearningGovernance(props: {
   const saveCorrection = () => {
     const item = state.memory?.recent.find((memory) => memory.id === state.correctingID)
     if (!item || !state.correctionContent.trim() || !state.correctionReason.trim()) return
-    void mutate(async () => {
+    const content = state.correctionContent
+    const reason = state.correctionReason
+    void mutate(async (location, request) => {
       await props.api().memories.correct({
-        ...props.location(),
+        ...location,
         memoryID: item.id,
-        content: state.correctionContent.trim(),
-        reason: state.correctionReason.trim(),
+        content: content.trim(),
+        reason: reason.trim(),
         expectedUpdatedAt: item.time.updated,
       })
-      cancelCorrection()
+      if (
+        scopeGuard.isCurrent(request) &&
+        state.correctingID === item.id &&
+        state.correctionContent === content &&
+        state.correctionReason === reason
+      )
+        cancelCorrection()
     }, c().corrected)
   }
   const loadCorrectionHistory = async (memoryID: string) => {
-    if (state.loading) return
+    if (!props.ready() || state.loading) return
     if (state.historyMemoryID === memoryID && state.correctionHistory) {
       setState({ historyMemoryID: "", correctionHistory: undefined })
       return
     }
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
     setState({ loading: true, error: "" })
     try {
+      const correctionHistory = await props.api().memories.correctionHistory({ ...requestedLocation, memoryID })
+      if (!scopeGuard.isCurrent(request)) return
       setState({
         historyMemoryID: memoryID,
-        correctionHistory: await props.api().memories.correctionHistory({ ...props.location(), memoryID }),
+        correctionHistory,
       })
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (scopeGuard.isCurrent(request)) setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (scopeGuard.isCurrent(request)) setState("loading", false)
     }
   }
-  const undoCorrection = (correctionID: string, successorMemoryID: string) => {
-    if (!window.confirm(c().warningUndoCorrection)) return
-    void mutate(async () => {
-      const successor = await props.api().memories.get({ ...props.location(), memoryID: successorMemoryID })
-      await props.api().memories.undoCorrection({
-        ...props.location(),
+  const undoCorrection = async (correctionID: string, successorMemoryID: string) => {
+    const confirmation = captureConfirmation()
+    const requestedLocation = { location: { ...props.location().location } }
+    const correction = state.correctionHistory?.items.find((item) => item.id === correctionID)
+    const correctionSnapshot = JSON.stringify(correction)
+    const sameCorrection = () =>
+      correction?.status === "active" &&
+      JSON.stringify(state.correctionHistory?.items.find((item) => item.id === correctionID)) === correctionSnapshot
+    const isCurrent = () => confirmation.canWrite() && sameCorrection()
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningUndoCorrection, { isCurrent, danger: true }))) return
+    if (!isCurrent()) return
+    await mutate(async (_location, request) => {
+      const successor = await confirmation.source.memories.get({ ...requestedLocation, memoryID: successorMemoryID })
+      if (!confirmation.isCurrent() || !scopeGuard.isCurrent(request) || !sameCorrection()) return
+      await confirmation.source.memories.undoCorrection({
+        ...requestedLocation,
         correctionID,
         expectedSuccessorUpdatedAt: successor.time.updated,
       })
-      setState({ historyMemoryID: "", correctionHistory: undefined })
+      if (confirmation.isCurrent() && scopeGuard.isCurrent(request) && sameCorrection())
+        setState({ historyMemoryID: "", correctionHistory: undefined })
     }, c().correctionUndone)
   }
   const scanConflicts = async () => {
-    if (!props.ready() || state.loading) return
-    setState({ loading: true, error: "", notice: "", conflictScanNotice: "" })
+    if (!canWrite()) return
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
+    reads.invalidate()
+    setState({ loading: true, saving: true, operation: "scan", error: "", notice: "", conflictScanNotice: "" })
     try {
       const conflicts = await props.api().memories.conflictScan({
-        ...props.location(),
+        ...requestedLocation,
         scanLimit: 1_000,
         resultLimit: 100,
       })
-      const memory = await props.api().memories.status(props.location())
+      const memory = await props.api().memories.status(requestedLocation)
+      if (!scopeGuard.isCurrent(request)) return
       setState({
         conflicts,
         memory,
@@ -861,83 +1658,998 @@ export function MemoryLearningGovernance(props: {
         conflictScanNotice: formatConflictScanNotice(conflicts),
       })
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (scopeGuard.isCurrent(request)) setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (scopeGuard.isCurrent(request)) setState({ loading: false, saving: false, operation: "" })
     }
+    if (scopeGuard.isCurrent(request)) await refresh()
   }
   const toggleConflictHistory = async () => {
-    if (state.loading) return
+    if (!props.ready() || state.loading) return
     const includeClosed = !state.showConflictHistory
+    const request = scopeGuard.capture()
+    const requestedLocation = props.location()
     setState({ loading: true, error: "" })
     try {
       const conflicts = await props.api().memories.conflictList({
-        ...props.location(),
+        ...requestedLocation,
         ...(includeClosed ? { includeClosed: "true" as const } : {}),
         limit: 100,
       })
-      setState({ conflicts, showConflictHistory: includeClosed })
+      if (scopeGuard.isCurrent(request)) setState({ conflicts, showConflictHistory: includeClosed })
     } catch (error) {
-      setState("error", publicErrorMessage(error))
+      if (scopeGuard.isCurrent(request)) setState("error", publicErrorMessage(error))
     } finally {
-      setState("loading", false)
+      if (scopeGuard.isCurrent(request)) setState("loading", false)
     }
   }
   const beginConflictReview = (conflictID: string) =>
     setState({ reviewingConflictID: conflictID, conflictReason: "", error: "" })
   const cancelConflictReview = () => setState({ reviewingConflictID: "", conflictReason: "" })
-  const resolveConflict = (item: NonNullable<ConflictPage>["items"][number], chosenMemoryID: string) => {
-    if (!state.conflictReason.trim() || !window.confirm(c().warningResolveConflict)) return
-    void mutate(async () => {
-      await props.api().memories.resolveConflict({
-        ...props.location(),
-        conflictID: item.conflict.id,
-        chosenMemoryID,
-        reason: state.conflictReason.trim(),
-        expectedLeftUpdatedAt: item.left.time.updated,
-        expectedRightUpdatedAt: item.right.time.updated,
-      })
-      cancelConflictReview()
+  const resolveConflict = async (item: NonNullable<ConflictPage>["items"][number], chosenMemoryID: string) => {
+    const confirmation = captureConfirmation()
+    const reason = state.conflictReason.trim()
+    const payload = {
+      location: { ...props.location().location },
+      conflictID: item.conflict.id,
+      chosenMemoryID,
+      reason,
+      expectedLeftUpdatedAt: item.left.time.updated,
+      expectedRightUpdatedAt: item.right.time.updated,
+    }
+    const sameReview = () => state.reviewingConflictID === payload.conflictID && state.conflictReason.trim() === reason
+    const isCurrent = () =>
+      confirmation.canWrite() &&
+      !!reason &&
+      sameReview() &&
+      !!state.conflicts?.items.some(
+        (value) =>
+          value.conflict.id === payload.conflictID &&
+          value.left.time.updated === payload.expectedLeftUpdatedAt &&
+          value.right.time.updated === payload.expectedRightUpdatedAt,
+      )
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningResolveConflict, { isCurrent }))) return
+    if (!isCurrent()) return
+    await mutate(async (_location, request) => {
+      await confirmation.source.memories.resolveConflict(payload)
+      if (confirmation.isCurrent() && scopeGuard.isCurrent(request) && sameReview()) cancelConflictReview()
     }, c().conflictResolved)
   }
-  const dismissConflict = (item: NonNullable<ConflictPage>["items"][number]) => {
-    if (!state.conflictReason.trim() || !window.confirm(c().warningDismissConflict)) return
-    void mutate(async () => {
-      await props.api().memories.dismissConflict({
-        ...props.location(),
-        conflictID: item.conflict.id,
-        reason: state.conflictReason.trim(),
-        expectedLeftUpdatedAt: item.left.time.updated,
-        expectedRightUpdatedAt: item.right.time.updated,
-      })
-      cancelConflictReview()
+  const dismissConflict = async (item: NonNullable<ConflictPage>["items"][number]) => {
+    const confirmation = captureConfirmation()
+    const reason = state.conflictReason.trim()
+    const payload = {
+      location: { ...props.location().location },
+      conflictID: item.conflict.id,
+      reason,
+      expectedLeftUpdatedAt: item.left.time.updated,
+      expectedRightUpdatedAt: item.right.time.updated,
+    }
+    const sameReview = () => state.reviewingConflictID === payload.conflictID && state.conflictReason.trim() === reason
+    const isCurrent = () =>
+      confirmation.canWrite() &&
+      !!reason &&
+      sameReview() &&
+      !!state.conflicts?.items.some(
+        (value) =>
+          value.conflict.id === payload.conflictID &&
+          value.left.time.updated === payload.expectedLeftUpdatedAt &&
+          value.right.time.updated === payload.expectedRightUpdatedAt,
+      )
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningDismissConflict, { isCurrent }))) return
+    if (!isCurrent()) return
+    await mutate(async (_location, request) => {
+      await confirmation.source.memories.dismissConflict(payload)
+      if (confirmation.isCurrent() && scopeGuard.isCurrent(request) && sameReview()) cancelConflictReview()
     }, c().conflictDismissed)
   }
-  const undoConflict = (item: NonNullable<ConflictPage>["items"][number]) => {
-    if (!window.confirm(c().warningUndoConflict)) return
-    void mutate(
-      () =>
-        props.api().memories.undoConflict({
-          ...props.location(),
-          conflictID: item.conflict.id,
-          expectedLeftUpdatedAt: item.left.time.updated,
-          expectedRightUpdatedAt: item.right.time.updated,
-        }),
-      c().conflictResolutionUndone,
-    )
+  const undoConflict = async (item: NonNullable<ConflictPage>["items"][number]) => {
+    const confirmation = captureConfirmation()
+    const payload = {
+      location: { ...props.location().location },
+      conflictID: item.conflict.id,
+      expectedLeftUpdatedAt: item.left.time.updated,
+      expectedRightUpdatedAt: item.right.time.updated,
+    }
+    const isCurrent = () =>
+      confirmation.canWrite() &&
+      !!state.conflicts?.items.some(
+        (value) =>
+          value.conflict.id === payload.conflictID &&
+          value.left.time.updated === payload.expectedLeftUpdatedAt &&
+          value.right.time.updated === payload.expectedRightUpdatedAt,
+      )
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningUndoConflict, { isCurrent, danger: true }))) return
+    if (!isCurrent()) return
+    await mutate(() => confirmation.source.memories.undoConflict(payload), c().conflictResolutionUndone)
   }
-  const undo = (outcomeID: NonNullable<Learning>["recent"][number]["id"]) => {
-    if (!window.confirm(c().warningUndo)) return
-    void mutate(() => props.api().learning.undo({ ...props.location(), outcomeID }), c().undo)
+  const undo = async (outcomeID: NonNullable<Learning>["recent"][number]["id"]) => {
+    const confirmation = captureConfirmation()
+    const payload = { location: { ...props.location().location }, outcomeID }
+    const isCurrent = () => confirmation.canWrite() && !!state.learning?.recent.some((item) => item.id === outcomeID)
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningUndo, { isCurrent, danger: true }))) return
+    if (!isCurrent()) return
+    await mutate(() => confirmation.source.learning.undo(payload), c().undo)
   }
-  const removeFeedback = (feedbackID: NonNullable<FeedbackPage>["items"][number]["id"]) => {
-    if (!window.confirm(c().warningFeedback)) return
-    void mutate(() => props.api().feedback.delete({ ...props.location(), feedbackID }), c().delete)
+  const removeFeedback = async (feedbackID: NonNullable<FeedbackPage>["items"][number]["id"]) => {
+    const confirmation = captureConfirmation()
+    const payload = { location: { ...props.location().location }, feedbackID }
+    const isCurrent = () => confirmation.canWrite() && !!state.feedback?.items.some((item) => item.id === feedbackID)
+    if (!isCurrent()) return
+    if (!(await confirmAction(c().warningFeedback, { isCurrent, danger: true }))) return
+    if (!isCurrent()) return
+    await mutate(() => confirmation.source.feedback.delete(payload), c().delete)
   }
+  const memoryViews: ManagementView[] = [
+    {
+      id: "memory-0",
+      label: () => (language.locale().startsWith("zh") ? "检索记忆" : "Search memories"),
+      render: () => (
+        <article class="arforge-management-task-form">
+          <textarea
+            class="min-h-24 rounded-md border border-border-weak-base bg-background-base p-3 arforge-management-field"
+            aria-label={c().content}
+            placeholder={c().content}
+            value={state.content}
+            onInput={(event) => setState("content", event.currentTarget.value)}
+          />
+          <div class="flex flex-col gap-3">
+            <TextField label={c().tags} value={state.tags} onChange={(value) => setState("tags", value)} />
+            <label class="text-text-weak arforge-management-copy">
+              {c().importance}
+              <input
+                class="mt-1 h-9 w-full rounded-md border border-border-weak-base bg-background-base px-3"
+                type="number"
+                min="0"
+                max="5"
+                value={state.importance}
+                onInput={(event) => setState("importance", Number(event.currentTarget.value))}
+              />
+            </label>
+          </div>
+          <Button
+            size="small"
+            variant="secondary"
+            disabled={!canWrite() || !state.content.trim()}
+            onClick={createMemory}
+          >
+            {c().create}
+          </Button>
+        </article>
+      ),
+    },
+    {
+      id: "memory-1",
+      label: () => c().contextFusionEvidence,
+      render: () => (
+        <article class="arforge-management-task-form" data-testid="context-fusion-evidence">
+          <header>
+            <h3 class="text-text-strong arforge-management-section-title">{c().contextFusionEvidence}</h3>
+            <p class="mt-1 max-w-3xl  leading-relaxed text-text-weak arforge-management-copy">
+              {c().contextFusionEvidenceHelp}
+            </p>
+          </header>
+          <Show
+            when={props.sessionID}
+            fallback={<p class="text-text-weak arforge-management-copy">{c().recallNoSession}</p>}
+          >
+            <Show
+              when={state.fusionEvidence.length > 0}
+              fallback={<p class="text-text-weak arforge-management-copy">{c().fusionNoEvidence}</p>}
+            >
+              <div class="grid gap-2">
+                <ManagementCollection
+                  label={c().contextFusionEvidence}
+                  scope={locationScopeKey()}
+                  scopeLabel={props.location().location.directory}
+                  items={state.fusionEvidence.toReversed().map((item, index) => ({ item, index }))}
+                  identity={(entry) => {
+                    const event = entry.item
+                    return readOnlyIdentity(event)
+                  }}
+                  title={(entry) => {
+                    const event = entry.item
+                    return c().contextFusionEvidence + " · " + (entry.index + 1)
+                  }}
+                  description={(entry) => {
+                    const event = entry.item
+                    return props.location().location.directory
+                  }}
+                >
+                  {(entry) => {
+                    const event = entry.item
+                    return (
+                      <article
+                        class="grid gap-3 rounded-md border bg-background-weak p-3"
+                        classList={{
+                          "border-border-danger": event.data.degraded,
+                          "border-border-weak-base": !event.data.degraded,
+                        }}
+                      >
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                          <span
+                            class=" arforge-management-label"
+                            classList={{
+                              "text-text-danger": event.data.degraded,
+                              "text-text-strong": !event.data.degraded,
+                            }}
+                          >
+                            {event.data.degraded ? c().fusionDegraded : c().fusionHealthy}
+                          </span>
+                          <time
+                            class="text-text-weak arforge-management-copy"
+                            dateTime={new Date(event.data.timestamp).toISOString()}
+                          >
+                            {new Date(event.data.timestamp).toLocaleString()}
+                          </time>
+                        </div>
+                        <dl class="grid gap-x-4 gap-y-2  sm:grid-cols-2 arforge-management-copy">
+                          <RecallFact label={c().sourceSession} value={event.data.sessionID} />
+                          <RecallFact label={c().sourceUserMessage} value={event.data.userMessageID} />
+                          <RecallFact label={c().sourceTurnStep} value={String(event.data.turnStep)} />
+                          <RecallFact label={c().injectedBytes} value={String(event.data.totalInjectedBytes)} />
+                          <RecallFact
+                            label={c().fusionBridge}
+                            value={event.data.assemblyProtocol ?? event.data.bridgeProtocol ?? "unknown"}
+                          />
+                          <RecallFact label={c().combinedDigest} value={event.data.combinedContextDigest} />
+                        </dl>
+                        <div class="grid gap-2 lg:grid-cols-3">
+                          <FusionContribution
+                            title={c().fusionMemory}
+                            runtime={event.data.memory.runtime}
+                            status={
+                              event.data.memory.status === "prepared" ? c().recallPrepared : c().recallUnavailable
+                            }
+                            bytes={event.data.memory.injectedBytes}
+                            digest={event.data.memory.contextDigest}
+                            detail={`${c().fusionCandidates}: ${event.data.memory.candidateCount}`}
+                            degraded={event.data.memory.status === "unavailable"}
+                          />
+                          <FusionContribution
+                            title={c().fusionLearning}
+                            runtime={event.data.learning.runtime}
+                            status={
+                              event.data.learning.status === "prepared" ? c().recallPrepared : c().recallUnavailable
+                            }
+                            bytes={event.data.learning.injectedBytes}
+                            digest={event.data.learning.contextDigest}
+                            degraded={event.data.learning.status === "unavailable"}
+                          />
+                          <FusionContribution
+                            title={c().fusionEvolution}
+                            runtime={event.data.evolution.runtime}
+                            status={
+                              event.data.evolution.status === "prepared" ? c().recallPrepared : c().recallUnavailable
+                            }
+                            bytes={event.data.evolution.injectedBytes}
+                            digest={event.data.evolution.contextDigest}
+                            detail={`${c().fusionActiveCandidates}: ${event.data.evolution.activeCandidateCount} · ${c().fusionInjectedCandidates}: ${event.data.evolution.injectedCandidateCount}`}
+                            degraded={event.data.evolution.status === "unavailable"}
+                          />
+                        </div>
+                      </article>
+                    )
+                  }}
+                </ManagementCollection>
+              </div>
+            </Show>
+          </Show>
+        </article>
+      ),
+    },
+    {
+      id: MEMORY_RECALL_EVIDENCE_VIEW_ID,
+      label: () => c().actualRecallEvidence,
+      render: () => (
+        <article class="arforge-management-task-form" data-testid="memory-recall-evidence">
+          <header>
+            <h3 class="text-text-strong arforge-management-section-title">{c().actualRecallEvidence}</h3>
+            <p class="mt-1 max-w-3xl  leading-relaxed text-text-weak arforge-management-copy">
+              {c().actualRecallEvidenceHelp}
+            </p>
+          </header>
+          <Show
+            when={props.sessionID}
+            fallback={<p class="text-text-weak arforge-management-copy">{c().recallNoSession}</p>}
+          >
+            <Show
+              when={state.recallEvidence.length > 0}
+              fallback={<p class="text-text-weak arforge-management-copy">{c().recallNoEvidence}</p>}
+            >
+              <div class="grid gap-2">
+                <ManagementCollection
+                  label={c().actualRecallEvidence}
+                  scope={locationScopeKey()}
+                  scopeLabel={props.location().location.directory}
+                  items={state.recallEvidence.toReversed().map((item, index) => ({ item, index }))}
+                  identity={(entry) => {
+                    const event = entry.item
+                    return readOnlyIdentity(event)
+                  }}
+                  title={(entry) => {
+                    const event = entry.item
+                    return c().actualRecallEvidence + " · " + (entry.index + 1)
+                  }}
+                  description={(entry) => {
+                    const event = entry.item
+                    return props.location().location.directory
+                  }}
+                >
+                  {(entry) => {
+                    const event = entry.item
+                    return (
+                      <article class="grid gap-3 rounded-md bg-background-weak p-3">
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                          <span class="text-text-strong arforge-management-label">
+                            {event.data.status === "prepared" ? c().recallPrepared : c().recallUnavailable}
+                          </span>
+                          <time
+                            class="text-text-weak arforge-management-copy"
+                            dateTime={new Date(event.data.timestamp).toISOString()}
+                          >
+                            {new Date(event.data.timestamp).toLocaleString()}
+                          </time>
+                        </div>
+                        <dl class="grid gap-x-4 gap-y-2  sm:grid-cols-2 arforge-management-copy">
+                          <RecallFact label={c().sourceSession} value={event.data.sessionID} />
+                          <RecallFact label={c().sourceUserMessage} value={event.data.userMessageID} />
+                          <RecallFact label={c().sourceTurnStep} value={String(event.data.turnStep)} />
+                          <RecallFact label={c().injectedBytes} value={String(event.data.injectedBytes)} />
+                          <RecallFact label={c().queryDigest} value={event.data.queryDigest} />
+                          <RecallFact label={c().contextDigest} value={event.data.contextDigest} />
+                        </dl>
+                        <Show when={event.data.candidates.length > 0}>
+                          <ol class="grid gap-1 border-t border-border-weak-base pt-2">
+                            <For each={event.data.candidates}>
+                              {(candidate) => (
+                                <li class="flex flex-wrap items-center justify-between gap-2 arforge-management-copy">
+                                  <span class="text-text-strong">
+                                    #{candidate.rank} · <code class="break-all">{candidate.memoryID}</code>
+                                  </span>
+                                  <span class="text-text-weak">
+                                    {c().recallScore} {candidate.score.toFixed(3)} · {c().recallLexical}{" "}
+                                    {candidate.lexicalScore.toFixed(3)} · {c().recallVector}{" "}
+                                    {candidate.vectorScore.toFixed(3)}
+                                  </span>
+                                </li>
+                              )}
+                            </For>
+                          </ol>
+                        </Show>
+                      </article>
+                    )
+                  }}
+                </ManagementCollection>
+              </div>
+            </Show>
+          </Show>
+        </article>
+      ),
+    },
+    {
+      id: "memory-3",
+      label: () => c().recallInspector,
+      render: () => (
+        <article class="arforge-management-task-form" data-testid="memory-recall-inspector">
+          <header>
+            <h3 class="text-text-strong arforge-management-section-title">{c().recallInspector}</h3>
+            <p class="mt-1 max-w-3xl  leading-relaxed text-text-weak arforge-management-copy">
+              {c().recallInspectorHelp}
+            </p>
+          </header>
+          <div class="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
+            <TextField
+              label={c().recallQuery}
+              value={state.recallQuery}
+              onChange={(value) => setState("recallQuery", value)}
+            />
+            <Button
+              size="small"
+              variant="secondary"
+              disabled={state.loading || !state.recallQuery.trim()}
+              onClick={() => void inspectRecall()}
+            >
+              {state.loading ? c().running : c().inspectRecall}
+            </Button>
+          </div>
+          <Show
+            when={state.recallResult}
+            fallback={
+              <p class="text-text-weak arforge-management-copy">
+                {state.recallExecuted ? c().recallNoHits : c().recallNotRun}
+              </p>
+            }
+          >
+            {(result) => (
+              <div class="grid gap-3" data-testid="memory-recall-result">
+                <section aria-label={c().recallPipeline} class="grid gap-2 sm:grid-cols-2">
+                  <RecallStep label={c().recallNormalize} value={state.recallQuery.trim()} />
+                  <RecallStep label={c().recallScope} value={`${c().recallLocal}: ${result().localOnly ? "✓" : "—"}`} />
+                  <RecallStep label={c().recallRank} value={`${c().recallAlgorithm}: ${result().algorithm}`} />
+                  <RecallStep label={c().recallSelect} value={`${c().recallCandidates}: ${result().count}`} />
+                </section>
+                <p class="rounded-md bg-background-weak p-3  leading-relaxed text-text-weak arforge-management-copy">
+                  {c().recallEvidenceCaveat}
+                </p>
+                <Show
+                  when={result().items.length > 0}
+                  fallback={<p class="text-text-weak arforge-management-copy">{c().recallNoHits}</p>}
+                >
+                  <div class="grid gap-2">
+                    <ManagementCollection
+                      label={c().recallInspector}
+                      scope={locationScopeKey()}
+                      scopeLabel={props.location().location.directory}
+                      items={result().items}
+                      identity={(hit) => hit.memory.id}
+                      title={(hit) => hit.memory.content}
+                      description={(hit) => String(hit.score)}
+                    >
+                      {(hit, index) => (
+                        <article class="grid gap-2 rounded-md bg-background-weak p-3" data-memory-id={hit.memory.id}>
+                          <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div class="min-w-0">
+                              <div class="text-text-strong arforge-management-label">
+                                #{index() + 1} · <code class="break-all">{hit.memory.id}</code>
+                              </div>
+                              <p class="mt-1  leading-relaxed text-text-strong arforge-management-copy">
+                                {hit.memory.content}
+                              </p>
+                            </div>
+                            <span class="rounded-full border border-border-weak-base px-2 py-1  text-text-strong arforge-management-label">
+                              {c().recallScore}: {hit.score.toFixed(3)}
+                            </span>
+                          </div>
+                          <dl class="grid gap-x-4 gap-y-2  sm:grid-cols-3 arforge-management-copy">
+                            <RecallFact label={c().recallLexical} value={hit.lexicalScore.toFixed(3)} />
+                            <RecallFact label={c().recallVector} value={hit.vectorScore.toFixed(3)} />
+                            <RecallFact
+                              label={c().recallTerms}
+                              value={hit.matchedTerms.length ? [...new Set(hit.matchedTerms)].join(", ") : "—"}
+                            />
+                            <RecallFact
+                              label={c().recallSource}
+                              value={`${sourceLabel(hit.memory.source)} / ${hit.memory.scope}`}
+                            />
+                          </dl>
+                        </article>
+                      )}
+                    </ManagementCollection>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </Show>
+        </article>
+      ),
+    },
+    {
+      id: "memory-4",
+      label: () => c().conflictGovernance,
+      render: () => (
+        <article class="arforge-management-task-form" data-testid="memory-conflict-governance">
+          <header class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h3 class="text-text-strong arforge-management-section-title">{c().conflictGovernance}</h3>
+              <p class="mt-1 max-w-3xl  text-text-weak arforge-management-copy">{c().conflictHelp}</p>
+            </div>
+            <ManagementActionToolbar
+              primary={
+                <Button size="small" variant="secondary" disabled={!canWrite()} onClick={() => void scanConflicts()}>
+                  <WorkbenchBusy when={state.operation === "scan"} />
+                  {c().scanConflicts}
+                </Button>
+              }
+              actions={[
+                {
+                  id: "conflict-history",
+                  label: state.showConflictHistory ? c().conflictOpenOnly : c().conflictHistory,
+                  run: () => toggleConflictHistory(),
+                  disabled: !props.ready() || state.loading,
+                },
+              ]}
+              disabledReason={writeReason(state.loading, reads.fresh())}
+            />
+          </header>
+          <Show when={state.conflictScanNotice}>
+            <p role="status" aria-live="polite" class="text-text-weak arforge-management-copy">
+              {state.conflictScanNotice}
+            </p>
+          </Show>
+          <Show
+            when={(state.conflicts?.items.length ?? 0) > 0}
+            fallback={
+              <ManagementStatus
+                empty={!state.loading && reads.parts.some((part) => part.key === "conflicts" && part.fresh)}
+                emptyText={c().noConflicts}
+                onRetry={() => void refresh("conflicts")}
+              />
+            }
+          >
+            <div class="flex flex-col gap-3">
+              <ManagementCollection
+                label={c().conflictGovernance}
+                scope={locationScopeKey()}
+                scopeLabel={props.location().location.directory}
+                items={state.conflicts?.items ?? []}
+                identity={(item) => item.conflict.conflictKey}
+                title={(item) => item.conflict.conflictKey}
+                description={(item) => item.left.id + " · " + item.right.id}
+              >
+                {(item) => {
+                  const titleID = `memory-conflict-${item.conflict.id}`
+                  const canReview = () => item.conflict.status === "pending" || item.conflict.status === "undone"
+                  return (
+                    <section
+                      class="flex flex-col gap-3 rounded-md bg-background-weak p-3"
+                      aria-labelledby={titleID}
+                      data-conflict-id={item.conflict.id}
+                      data-conflict-status={item.conflict.status}
+                    >
+                      <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div class="min-w-0">
+                          <h4 id={titleID} class="text-text-strong arforge-management-section-title">
+                            {c().conflictKey}: {item.conflict.conflictKey}
+                          </h4>
+                          <p class="mt-1  text-text-weak arforge-management-copy">
+                            {conflictBasisLabel(item.conflict.basis)} · {conflictStatusLabel(item.conflict.status)} ·{" "}
+                            {item.conflict.id}
+                          </p>
+                        </div>
+                        <Show when={canReview() && state.reviewingConflictID !== item.conflict.id}>
+                          <Button
+                            size="small"
+                            variant="secondary"
+                            disabled={state.loading}
+                            onClick={() => beginConflictReview(item.conflict.id)}
+                          >
+                            {c().reviewConflict}
+                          </Button>
+                        </Show>
+                        <Show when={item.conflict.status === "resolved"}>
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            disabled={state.loading}
+                            onClick={() => void undoConflict(item)}
+                          >
+                            {c().undo}
+                          </Button>
+                        </Show>
+                      </div>
+                      <div class="grid gap-3 md:grid-cols-2">
+                        <ConflictMemory
+                          side="left"
+                          item={item.left}
+                          source={sourceLabel(item.left.source)}
+                          disposition={
+                            conflictDisposition(item.conflict, item.left.id) === "chosen"
+                              ? c().chosenMemory
+                              : conflictDisposition(item.conflict, item.left.id) === "retired"
+                                ? c().retiredMemory
+                                : undefined
+                          }
+                        />
+                        <ConflictMemory
+                          side="right"
+                          item={item.right}
+                          source={sourceLabel(item.right.source)}
+                          disposition={
+                            conflictDisposition(item.conflict, item.right.id) === "chosen"
+                              ? c().chosenMemory
+                              : conflictDisposition(item.conflict, item.right.id) === "retired"
+                                ? c().retiredMemory
+                                : undefined
+                          }
+                        />
+                      </div>
+                      <Show when={item.conflict.decisionReason}>
+                        {(reason) => <p class="text-text-weak arforge-management-copy">{reason()}</p>}
+                      </Show>
+                      <Show when={canReview() && state.reviewingConflictID === item.conflict.id}>
+                        <div class="flex flex-col gap-3 rounded-md border border-border-weak-base bg-background-base p-3">
+                          <TextField
+                            label={c().decisionReason}
+                            value={state.conflictReason}
+                            onChange={(value) => setState("conflictReason", value)}
+                          />
+                          <ManagementActionToolbar
+                            primary={
+                              <Button
+                                size="small"
+                                variant="secondary"
+                                disabled={!canWrite() || !state.conflictReason.trim()}
+                                onClick={() => void resolveConflict(item, item.left.id)}
+                              >
+                                {c().keepLeft}
+                              </Button>
+                            }
+                            actions={[
+                              {
+                                id: "keep-right",
+                                label: c().keepRight,
+                                run: () => resolveConflict(item, item.right.id),
+                                disabled: !canWrite() || !state.conflictReason.trim(),
+                              },
+                              {
+                                id: "cancel-conflict-review",
+                                label: c().cancel,
+                                run: cancelConflictReview,
+                                disabled: state.loading,
+                              },
+                              {
+                                id: "dismiss-conflict",
+                                label: c().dismissConflict,
+                                run: () => dismissConflict(item),
+                                disabled: !canWrite() || !state.conflictReason.trim(),
+                                danger: true,
+                              },
+                            ]}
+                            disabledReason={writeReason(state.loading, reads.fresh())}
+                          />
+                        </div>
+                      </Show>
+                    </section>
+                  )
+                }}
+              </ManagementCollection>
+            </div>
+          </Show>
+        </article>
+      ),
+    },
+    {
+      id: "memory-5",
+      label: () => c().recentMemories,
+      render: () => (
+        <article class="arforge-management-task-form">
+          <ManagementActionToolbar
+            primary={
+              <Show
+                when={state.governance}
+                fallback={
+                  <Button
+                    size="small"
+                    variant="secondary"
+                    disabled={!props.ready() || state.loading}
+                    onClick={() => void preview()}
+                  >
+                    {c().preview}
+                  </Button>
+                }
+              >
+                {(value) => (
+                  <Button
+                    size="small"
+                    variant="primary"
+                    disabled={!canWrite() || value().candidateCount === 0}
+                    onClick={() => void apply()}
+                  >
+                    {c().apply}
+                  </Button>
+                )}
+              </Show>
+            }
+            actions={
+              state.governance
+                ? [
+                    {
+                      id: "refresh-governance-preview",
+                      label: c().preview,
+                      run: preview,
+                      disabled: !props.ready() || state.loading,
+                    },
+                  ]
+                : []
+            }
+            disabledReason={writeReason(state.loading, reads.fresh())}
+          />
+          <Show when={state.governance}>
+            {(value) => (
+              <span class="text-text-weak arforge-management-copy">
+                {value().candidateCount}/{value().scanned}
+              </span>
+            )}
+          </Show>
+          <Show when={state.governance}>
+            {(value) => (
+              <div class="flex max-h-64 flex-col gap-2 overflow-auto">
+                <ManagementCollection
+                  label={c().recentMemories}
+                  scope={locationScopeKey()}
+                  scopeLabel={props.location().location.directory}
+                  items={value().candidates}
+                  identity={(item) => item.id}
+                  title={(item) => item.contentPreview}
+                  description={(item) => item.reason}
+                >
+                  {(item) => (
+                    <div class="rounded-md bg-background-weak p-3 arforge-management-copy">
+                      <div class="text-text-strong">{item.contentPreview}</div>
+                      <div class="mt-1 text-text-weak">
+                        {item.reason} · {item.source} · {item.id}
+                      </div>
+                    </div>
+                  )}
+                </ManagementCollection>
+              </div>
+            )}
+          </Show>
+          <h3 class="text-text-strong arforge-management-section-title">{c().recentMemories}</h3>
+          <ManagementStatus
+            empty={
+              !state.loading &&
+              reads.parts.some((part) => part.key === "memory" && part.fresh) &&
+              !state.memory?.recent.length
+            }
+            emptyText={c().noData}
+            onRetry={() => void refresh("memory")}
+          />
+          <ManagementCollection
+            label={c().recentMemories}
+            scope={locationScopeKey()}
+            scopeLabel={props.location().location.directory}
+            items={state.memory?.recent ?? []}
+            identity={(item) => item.id}
+            title={(item) => item.content}
+            description={(item) => item.source + " · " + item.type}
+          >
+            {(item) => (
+              <div class="flex flex-col gap-3 rounded-md bg-background-weak p-3" data-memory-id={item.id}>
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0">
+                    <div class="text-text-strong arforge-management-copy">{item.content}</div>
+                    <div class="mt-1  text-text-weak arforge-management-copy">
+                      {sourceLabel(item.source)} · {item.type} · {item.id}
+                    </div>
+                  </div>
+                  <ManagementActionToolbar
+                    primary={
+                      <Show
+                        when={!item.source.startsWith("quarantined")}
+                        fallback={
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            disabled={item.source === "quarantined" || !canWrite()}
+                            onClick={() => void restore(item)}
+                          >
+                            {c().restore}
+                          </Button>
+                        }
+                      >
+                        <Button
+                          size="small"
+                          variant="secondary"
+                          disabled={state.loading}
+                          onClick={() => beginCorrection(item)}
+                        >
+                          {c().correctMemory}
+                        </Button>
+                      </Show>
+                    }
+                    actions={[
+                      {
+                        id: "correction-history",
+                        label: c().history,
+                        run: () => loadCorrectionHistory(item.id),
+                        disabled: !props.ready() || state.loading,
+                      },
+                    ]}
+                    disabledReason={writeReason(state.loading, reads.fresh())}
+                  />
+                </div>
+                <Show when={state.correctingID === item.id}>
+                  <div class="flex flex-col gap-2 rounded-md border border-border-weak-base bg-background-base p-3">
+                    <textarea
+                      class="min-h-20 rounded-md border border-border-weak-base bg-background-base p-3 arforge-management-field"
+                      aria-label={c().content}
+                      value={state.correctionContent}
+                      onInput={(event) => setState("correctionContent", event.currentTarget.value)}
+                    />
+                    <TextField
+                      label={c().correctionReason}
+                      value={state.correctionReason}
+                      onChange={(value) => setState("correctionReason", value)}
+                    />
+                    <ManagementActionToolbar
+                      primary={
+                        <Button
+                          size="small"
+                          variant="primary"
+                          disabled={
+                            !canWrite() ||
+                            !state.correctionContent.trim() ||
+                            !state.correctionReason.trim() ||
+                            state.correctionContent.trim() === item.content
+                          }
+                          onClick={saveCorrection}
+                        >
+                          {c().saveCorrection}
+                        </Button>
+                      }
+                      actions={[{ id: "cancel-correction", label: c().cancel, run: cancelCorrection }]}
+                      disabledReason={writeReason(state.loading, reads.fresh())}
+                    />
+                  </div>
+                </Show>
+                <Show when={state.historyMemoryID === item.id && state.correctionHistory}>
+                  <div class="flex flex-col gap-2 rounded-md border border-border-weak-base bg-background-base p-3">
+                    <Show when={(state.correctionHistory?.count ?? 0) > 0} fallback={<p>{c().noData}</p>}>
+                      <ManagementCollection
+                        label={c().recentMemories}
+                        scope={locationScopeKey()}
+                        scopeLabel={props.location().location.directory}
+                        items={state.correctionHistory?.items ?? []}
+                        identity={(correction) => correction.id}
+                        title={(correction) => correction.reason}
+                        description={(correction) => correction.status}
+                      >
+                        {(correction) => (
+                          <div class="flex items-start justify-between gap-3 arforge-management-copy">
+                            <div class="min-w-0">
+                              <div class="text-text-strong">{correction.reason}</div>
+                              <div class="mt-1 text-text-weak">
+                                {correctionStatusLabel(correction.status)} · {correction.id}
+                              </div>
+                            </div>
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              disabled={!canWrite() || correction.status !== "active"}
+                              onClick={() => void undoCorrection(correction.id, correction.successorMemoryID)}
+                            >
+                              {c().undo}
+                            </Button>
+                          </div>
+                        )}
+                      </ManagementCollection>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </ManagementCollection>
+        </article>
+      ),
+    },
+    {
+      id: "memory-6",
+      label: () => c().learning,
+      render: () => (
+        <article class="arforge-management-task-form">
+          <h3 class="text-text-strong arforge-management-section-title">{c().learning}</h3>
+          <div class="grid gap-3 md:grid-cols-3">
+            <Metric label={c().turns} value={state.learning?.totalTurns ?? "—"} />
+            <Metric
+              label={c().successRate}
+              value={state.learning ? `${Math.round(state.learning.successRate * 100)}%` : "—"}
+            />
+            <Metric label={c().patterns} value={state.learning?.patternCount ?? "—"} />
+          </div>
+          <Show when={state.learning?.impact.caveat}>
+            <p class="text-text-weak arforge-management-copy">{c().learningCaveat}</p>
+          </Show>
+          <ManagementStatus
+            empty={
+              !state.loading &&
+              reads.parts.some((part) => part.key === "learning" && part.fresh) &&
+              !state.learning?.recent.length
+            }
+            emptyText={c().noData}
+            onRetry={() => void refresh("learning")}
+          />
+          <ManagementCollection
+            label={c().learning}
+            scope={locationScopeKey()}
+            scopeLabel={props.location().location.directory}
+            items={state.learning?.recent ?? []}
+            identity={(item) => item.id}
+            title={(item) => item.userInput}
+            description={(item) =>
+              item.success
+                ? language.locale().startsWith("zh")
+                  ? "成功"
+                  : "Succeeded"
+                : language.locale() === "zh"
+                  ? "失败"
+                  : language.locale() === "zht"
+                    ? "失敗"
+                    : "Failed"
+            }
+          >
+            {(item) => (
+              <div class="flex items-start justify-between gap-3 rounded-md bg-background-weak p-3">
+                <div class="min-w-0 arforge-management-copy">
+                  <div class="text-text-strong">{item.userInput}</div>
+                  <div class="mt-1 text-text-weak">
+                    {item.success ? "success" : item.errorType || "failed"} · {item.route}
+                  </div>
+                </div>
+                <ManagementActionToolbar
+                  actions={[
+                    {
+                      id: "undo-learning",
+                      label: c().undo,
+                      run: () => undo(item.id),
+                      disabled: !canWrite(),
+                      danger: true,
+                    },
+                  ]}
+                  disabledReason={writeReason(state.loading, reads.fresh())}
+                />
+              </div>
+            )}
+          </ManagementCollection>
+        </article>
+      ),
+    },
+    {
+      id: "memory-7",
+      label: () => c().feedback,
+      render: () => (
+        <article class="arforge-management-task-form">
+          <h3 class="text-text-strong arforge-management-section-title">{c().feedback}</h3>
+          <div class="grid gap-3 md:grid-cols-2">
+            <Metric label={c().total} value={state.feedbackSummary?.total ?? "—"} />
+            <Metric label={c().average} value={state.feedbackSummary?.averageRating?.toFixed(1) ?? "—"} />
+          </div>
+          <ManagementStatus
+            empty={
+              !state.loading &&
+              reads.parts.some((part) => part.key === "feedback" && part.fresh) &&
+              !state.feedback?.items.length
+            }
+            emptyText={c().noData}
+            onRetry={() => void refresh("feedback")}
+          />
+          <ManagementCollection
+            label={c().feedback}
+            scope={locationScopeKey()}
+            scopeLabel={props.location().location.directory}
+            items={state.feedback?.items ?? []}
+            identity={(item) => item.id}
+            title={(item) => item.message}
+            description={(item) => item.category + " · " + item.rating}
+          >
+            {(item) => (
+              <div class="flex items-start justify-between gap-3 rounded-md bg-background-weak p-3">
+                <div class="min-w-0 arforge-management-copy">
+                  <div class="text-text-strong">{item.message}</div>
+                  <div class="mt-1 text-text-weak">
+                    {item.category} · {item.rating}/5
+                  </div>
+                </div>
+                <ManagementActionToolbar
+                  actions={[
+                    {
+                      id: "delete-feedback",
+                      label: c().delete,
+                      run: () => removeFeedback(item.id),
+                      disabled: !canWrite(),
+                      danger: true,
+                    },
+                  ]}
+                  disabledReason={writeReason(state.loading, reads.fresh())}
+                />
+              </div>
+            )}
+          </ManagementCollection>
+        </article>
+      ),
+    },
+  ]
   return (
     <section
+      data-workbench-detail=""
       class="flex flex-col gap-4 rounded-lg border border-border-weak-base p-4"
       data-testid="memory-learning-governance"
+      aria-busy={state.loading}
     >
       <header class="flex items-center justify-between gap-3">
         <div>
@@ -948,618 +2660,34 @@ export function MemoryLearningGovernance(props: {
           {c().refresh}
         </Button>
       </header>
-      <Show when={state.error}>
-        <div role="alert" class="rounded-md border border-border-danger p-3 text-12-regular text-text-danger">
-          {state.error}
-        </div>
-      </Show>
-      <Show when={state.notice}>
-        <div role="status" class="rounded-md border border-border-weak-base p-3 text-12-regular text-text-weak">
-          {state.notice}
-        </div>
-      </Show>
+      <WorkbenchReadStatus
+        reads={reads}
+        loading={state.loading && !state.saving}
+        scope={props.location().location.directory}
+        label={readLabel}
+        retry={(key) => void refresh(key)}
+      />
+      <ManagementStatus
+        saving={state.saving}
+        error={state.error}
+        onRetry={!state.loading ? () => void refresh() : undefined}
+      />
+      <ManagementStatus notice={state.notice} />
+      <p class="workbench-detail-disabled-reason" role="status">
+        {writeReason(state.loading, reads.fresh())}
+      </p>
       <div class="grid gap-3 md:grid-cols-4">
         <Metric label={c().total} value={state.memory?.total ?? "—"} />
         <Metric label={c().important} value={state.memory?.important ?? "—"} />
         <Metric label={c().quarantined} value={state.memory?.quarantined ?? "—"} />
         <Metric label={c().pendingConflicts} value={state.memory?.pendingConflicts ?? "—"} />
       </div>
-      <article class="grid gap-3 rounded-md border border-border-weak-base p-3 md:grid-cols-[1fr_220px_auto]">
-        <textarea
-          class="min-h-24 rounded-md border border-border-weak-base bg-background-base p-3 text-12-regular"
-          aria-label={c().content}
-          placeholder={c().content}
-          value={state.content}
-          onInput={(event) => setState("content", event.currentTarget.value)}
-        />
-        <div class="flex flex-col gap-3">
-          <TextField label={c().tags} value={state.tags} onChange={(value) => setState("tags", value)} />
-          <label class="text-11-regular text-text-weak">
-            {c().importance}
-            <input
-              class="mt-1 h-9 w-full rounded-md border border-border-weak-base bg-background-base px-3"
-              type="number"
-              min="0"
-              max="5"
-              value={state.importance}
-              onInput={(event) => setState("importance", Number(event.currentTarget.value))}
-            />
-          </label>
-        </div>
-        <Button
-          size="small"
-          variant="secondary"
-          disabled={state.loading || !state.content.trim()}
-          onClick={createMemory}
-        >
-          {c().create}
-        </Button>
-      </article>
-      <article
-        class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3"
-        data-testid="context-fusion-evidence"
-      >
-        <header>
-          <h3 class="text-13-medium text-text-strong">{c().contextFusionEvidence}</h3>
-          <p class="mt-1 max-w-3xl text-11-regular leading-relaxed text-text-weak">{c().contextFusionEvidenceHelp}</p>
-        </header>
-        <Show when={props.sessionID} fallback={<p class="text-11-regular text-text-weak">{c().recallNoSession}</p>}>
-          <Show
-            when={state.fusionEvidence.length > 0}
-            fallback={<p class="text-11-regular text-text-weak">{c().fusionNoEvidence}</p>}
-          >
-            <ol class="grid gap-2">
-              <For each={state.fusionEvidence.toReversed()}>
-                {(event) => (
-                  <li
-                    class="grid gap-3 rounded-md border bg-background-weak p-3"
-                    classList={{
-                      "border-border-danger": event.data.degraded,
-                      "border-border-weak-base": !event.data.degraded,
-                    }}
-                  >
-                    <div class="flex flex-wrap items-start justify-between gap-2">
-                      <span
-                        class="text-11-medium"
-                        classList={{
-                          "text-text-danger": event.data.degraded,
-                          "text-text-strong": !event.data.degraded,
-                        }}
-                      >
-                        {event.data.degraded ? c().fusionDegraded : c().fusionHealthy}
-                      </span>
-                      <time
-                        class="text-10-regular text-text-weak"
-                        dateTime={new Date(event.data.timestamp).toISOString()}
-                      >
-                        {new Date(event.data.timestamp).toLocaleString()}
-                      </time>
-                    </div>
-                    <dl class="grid gap-x-4 gap-y-2 text-10-regular sm:grid-cols-2">
-                      <RecallFact label={c().sourceSession} value={event.data.sessionID} />
-                      <RecallFact label={c().sourceUserMessage} value={event.data.userMessageID} />
-                      <RecallFact label={c().sourceTurnStep} value={String(event.data.turnStep)} />
-                      <RecallFact label={c().injectedBytes} value={String(event.data.totalInjectedBytes)} />
-                      <RecallFact label={c().fusionBridge} value={event.data.bridgeProtocol} />
-                      <RecallFact label={c().combinedDigest} value={event.data.combinedContextDigest} />
-                    </dl>
-                    <div class="grid gap-2 lg:grid-cols-3">
-                      <FusionContribution
-                        title={c().fusionMemory}
-                        runtime={event.data.memory.runtime}
-                        status={event.data.memory.status === "prepared" ? c().recallPrepared : c().recallUnavailable}
-                        bytes={event.data.memory.injectedBytes}
-                        digest={event.data.memory.contextDigest}
-                        detail={`${c().fusionCandidates}: ${event.data.memory.candidateCount}`}
-                        degraded={event.data.memory.status === "unavailable"}
-                      />
-                      <FusionContribution
-                        title={c().fusionLearning}
-                        runtime={event.data.learning.runtime}
-                        status={event.data.learning.status === "prepared" ? c().recallPrepared : c().recallUnavailable}
-                        bytes={event.data.learning.injectedBytes}
-                        digest={event.data.learning.contextDigest}
-                        degraded={event.data.learning.status === "unavailable"}
-                      />
-                      <FusionContribution
-                        title={c().fusionEvolution}
-                        runtime={event.data.evolution.runtime}
-                        status={event.data.evolution.status === "prepared" ? c().recallPrepared : c().recallUnavailable}
-                        bytes={event.data.evolution.injectedBytes}
-                        digest={event.data.evolution.contextDigest}
-                        detail={`${c().fusionActiveCandidates}: ${event.data.evolution.activeCandidateCount} · ${c().fusionInjectedCandidates}: ${event.data.evolution.injectedCandidateCount}`}
-                        degraded={event.data.evolution.status === "unavailable"}
-                      />
-                    </div>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </Show>
-        </Show>
-      </article>
-      <article
-        class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3"
-        data-testid="memory-recall-evidence"
-      >
-        <header>
-          <h3 class="text-13-medium text-text-strong">{c().actualRecallEvidence}</h3>
-          <p class="mt-1 max-w-3xl text-11-regular leading-relaxed text-text-weak">{c().actualRecallEvidenceHelp}</p>
-        </header>
-        <Show when={props.sessionID} fallback={<p class="text-11-regular text-text-weak">{c().recallNoSession}</p>}>
-          <Show
-            when={state.recallEvidence.length > 0}
-            fallback={<p class="text-11-regular text-text-weak">{c().recallNoEvidence}</p>}
-          >
-            <ol class="grid gap-2">
-              <For each={state.recallEvidence.toReversed()}>
-                {(event) => (
-                  <li class="grid gap-3 rounded-md bg-background-weak p-3">
-                    <div class="flex flex-wrap items-start justify-between gap-2">
-                      <span class="text-11-medium text-text-strong">
-                        {event.data.status === "prepared" ? c().recallPrepared : c().recallUnavailable}
-                      </span>
-                      <time
-                        class="text-10-regular text-text-weak"
-                        dateTime={new Date(event.data.timestamp).toISOString()}
-                      >
-                        {new Date(event.data.timestamp).toLocaleString()}
-                      </time>
-                    </div>
-                    <dl class="grid gap-x-4 gap-y-2 text-10-regular sm:grid-cols-2">
-                      <RecallFact label={c().sourceSession} value={event.data.sessionID} />
-                      <RecallFact label={c().sourceUserMessage} value={event.data.userMessageID} />
-                      <RecallFact label={c().sourceTurnStep} value={String(event.data.turnStep)} />
-                      <RecallFact label={c().injectedBytes} value={String(event.data.injectedBytes)} />
-                      <RecallFact label={c().queryDigest} value={event.data.queryDigest} />
-                      <RecallFact label={c().contextDigest} value={event.data.contextDigest} />
-                    </dl>
-                    <Show when={event.data.candidates.length > 0}>
-                      <ol class="grid gap-1 border-t border-border-weak-base pt-2">
-                        <For each={event.data.candidates}>
-                          {(candidate) => (
-                            <li class="flex flex-wrap items-center justify-between gap-2 text-10-regular">
-                              <span class="text-text-strong">
-                                #{candidate.rank} · <code class="break-all">{candidate.memoryID}</code>
-                              </span>
-                              <span class="text-text-weak">
-                                {c().recallScore} {candidate.score.toFixed(3)} · {c().recallLexical}{" "}
-                                {candidate.lexicalScore.toFixed(3)} · {c().recallVector}{" "}
-                                {candidate.vectorScore.toFixed(3)}
-                              </span>
-                            </li>
-                          )}
-                        </For>
-                      </ol>
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </Show>
-        </Show>
-      </article>
-      <article
-        class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3"
-        data-testid="memory-recall-inspector"
-      >
-        <header>
-          <h3 class="text-13-medium text-text-strong">{c().recallInspector}</h3>
-          <p class="mt-1 max-w-3xl text-11-regular leading-relaxed text-text-weak">{c().recallInspectorHelp}</p>
-        </header>
-        <div class="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
-          <TextField
-            label={c().recallQuery}
-            value={state.recallQuery}
-            onChange={(value) => setState("recallQuery", value)}
-          />
-          <Button
-            size="small"
-            variant="secondary"
-            disabled={state.loading || !state.recallQuery.trim()}
-            onClick={() => void inspectRecall()}
-          >
-            {state.loading ? c().running : c().inspectRecall}
-          </Button>
-        </div>
-        <Show
-          when={state.recallResult}
-          fallback={
-            <p class="text-11-regular text-text-weak">{state.recallExecuted ? c().recallNoHits : c().recallNotRun}</p>
-          }
-        >
-          {(result) => (
-            <div class="grid gap-3" data-testid="memory-recall-result">
-              <section aria-label={c().recallPipeline} class="grid gap-2 sm:grid-cols-2">
-                <RecallStep label={c().recallNormalize} value={state.recallQuery.trim()} />
-                <RecallStep label={c().recallScope} value={`${c().recallLocal}: ${result().localOnly ? "✓" : "—"}`} />
-                <RecallStep label={c().recallRank} value={`${c().recallAlgorithm}: ${result().algorithm}`} />
-                <RecallStep label={c().recallSelect} value={`${c().recallCandidates}: ${result().count}`} />
-              </section>
-              <p class="rounded-md bg-background-weak p-3 text-11-regular leading-relaxed text-text-weak">
-                {c().recallEvidenceCaveat}
-              </p>
-              <Show
-                when={result().items.length > 0}
-                fallback={<p class="text-11-regular text-text-weak">{c().recallNoHits}</p>}
-              >
-                <ol class="grid gap-2">
-                  <For each={result().items}>
-                    {(hit, index) => (
-                      <li class="grid gap-2 rounded-md bg-background-weak p-3" data-memory-id={hit.memory.id}>
-                        <div class="flex flex-wrap items-start justify-between gap-2">
-                          <div class="min-w-0">
-                            <div class="text-11-medium text-text-strong">
-                              #{index() + 1} · <code class="break-all">{hit.memory.id}</code>
-                            </div>
-                            <p class="mt-1 text-11-regular leading-relaxed text-text-strong">{hit.memory.content}</p>
-                          </div>
-                          <span class="rounded-full border border-border-weak-base px-2 py-1 text-10-medium text-text-strong">
-                            {c().recallScore}: {hit.score.toFixed(3)}
-                          </span>
-                        </div>
-                        <dl class="grid gap-x-4 gap-y-2 text-10-regular sm:grid-cols-3">
-                          <RecallFact label={c().recallLexical} value={hit.lexicalScore.toFixed(3)} />
-                          <RecallFact label={c().recallVector} value={hit.vectorScore.toFixed(3)} />
-                          <RecallFact
-                            label={c().recallTerms}
-                            value={hit.matchedTerms.length ? [...new Set(hit.matchedTerms)].join(", ") : "—"}
-                          />
-                          <RecallFact
-                            label={c().recallSource}
-                            value={`${sourceLabel(hit.memory.source)} / ${hit.memory.scope}`}
-                          />
-                        </dl>
-                      </li>
-                    )}
-                  </For>
-                </ol>
-              </Show>
-            </div>
-          )}
-        </Show>
-      </article>
-      <article
-        class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3"
-        data-testid="memory-conflict-governance"
-      >
-        <header class="flex flex-wrap items-start justify-between gap-3">
-          <div class="min-w-0">
-            <h3 class="text-13-medium text-text-strong">{c().conflictGovernance}</h3>
-            <p class="mt-1 max-w-3xl text-11-regular text-text-weak">{c().conflictHelp}</p>
-          </div>
-          <div class="flex shrink-0 flex-wrap gap-2">
-            <Button size="small" variant="secondary" disabled={state.loading} onClick={() => void scanConflicts()}>
-              {state.loading ? c().running : c().scanConflicts}
-            </Button>
-            <Button size="small" variant="ghost" disabled={state.loading} onClick={() => void toggleConflictHistory()}>
-              {state.showConflictHistory ? c().conflictOpenOnly : c().conflictHistory}
-            </Button>
-          </div>
-        </header>
-        <Show when={state.conflictScanNotice}>
-          <p role="status" aria-live="polite" class="text-11-regular text-text-weak">
-            {state.conflictScanNotice}
-          </p>
-        </Show>
-        <Show
-          when={(state.conflicts?.items.length ?? 0) > 0}
-          fallback={<p class="text-11-regular text-text-weak">{c().noConflicts}</p>}
-        >
-          <div class="flex flex-col gap-3">
-            <For each={state.conflicts?.items ?? []}>
-              {(item) => {
-                const titleID = `memory-conflict-${item.conflict.id}`
-                const canReview = () => item.conflict.status === "pending" || item.conflict.status === "undone"
-                return (
-                  <section
-                    class="flex flex-col gap-3 rounded-md bg-background-weak p-3"
-                    aria-labelledby={titleID}
-                    data-conflict-id={item.conflict.id}
-                    data-conflict-status={item.conflict.status}
-                  >
-                    <div class="flex flex-wrap items-start justify-between gap-2">
-                      <div class="min-w-0">
-                        <h4 id={titleID} class="text-12-medium text-text-strong">
-                          {c().conflictKey}: {item.conflict.conflictKey}
-                        </h4>
-                        <p class="mt-1 text-10-regular text-text-weak">
-                          {conflictBasisLabel(item.conflict.basis)} · {conflictStatusLabel(item.conflict.status)} ·{" "}
-                          {item.conflict.id}
-                        </p>
-                      </div>
-                      <Show when={canReview() && state.reviewingConflictID !== item.conflict.id}>
-                        <Button
-                          size="small"
-                          variant="secondary"
-                          disabled={state.loading}
-                          onClick={() => beginConflictReview(item.conflict.id)}
-                        >
-                          {c().reviewConflict}
-                        </Button>
-                      </Show>
-                      <Show when={item.conflict.status === "resolved"}>
-                        <Button
-                          size="small"
-                          variant="ghost"
-                          disabled={state.loading}
-                          onClick={() => undoConflict(item)}
-                        >
-                          {c().undo}
-                        </Button>
-                      </Show>
-                    </div>
-                    <div class="grid gap-3 md:grid-cols-2">
-                      <ConflictMemory
-                        side="left"
-                        item={item.left}
-                        source={sourceLabel(item.left.source)}
-                        disposition={
-                          conflictDisposition(item.conflict, item.left.id) === "chosen"
-                            ? c().chosenMemory
-                            : conflictDisposition(item.conflict, item.left.id) === "retired"
-                              ? c().retiredMemory
-                              : undefined
-                        }
-                      />
-                      <ConflictMemory
-                        side="right"
-                        item={item.right}
-                        source={sourceLabel(item.right.source)}
-                        disposition={
-                          conflictDisposition(item.conflict, item.right.id) === "chosen"
-                            ? c().chosenMemory
-                            : conflictDisposition(item.conflict, item.right.id) === "retired"
-                              ? c().retiredMemory
-                              : undefined
-                        }
-                      />
-                    </div>
-                    <Show when={item.conflict.decisionReason}>
-                      {(reason) => <p class="text-11-regular text-text-weak">{reason()}</p>}
-                    </Show>
-                    <Show when={canReview() && state.reviewingConflictID === item.conflict.id}>
-                      <div class="flex flex-col gap-3 rounded-md border border-border-weak-base bg-background-base p-3">
-                        <TextField
-                          label={c().decisionReason}
-                          value={state.conflictReason}
-                          onChange={(value) => setState("conflictReason", value)}
-                        />
-                        <div class="flex flex-wrap justify-end gap-2">
-                          <Button size="small" variant="ghost" disabled={state.loading} onClick={cancelConflictReview}>
-                            {c().cancel}
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="ghost"
-                            disabled={state.loading || !state.conflictReason.trim()}
-                            onClick={() => dismissConflict(item)}
-                          >
-                            {c().dismissConflict}
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="secondary"
-                            disabled={state.loading || !state.conflictReason.trim()}
-                            onClick={() => resolveConflict(item, item.left.id)}
-                          >
-                            {c().keepLeft}
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="secondary"
-                            disabled={state.loading || !state.conflictReason.trim()}
-                            onClick={() => resolveConflict(item, item.right.id)}
-                          >
-                            {c().keepRight}
-                          </Button>
-                        </div>
-                      </div>
-                    </Show>
-                  </section>
-                )
-              }}
-            </For>
-          </div>
-        </Show>
-      </article>
-      <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <Button size="small" variant="secondary" disabled={state.loading} onClick={() => void preview()}>
-            {c().preview}
-          </Button>
-          <Show when={state.governance}>
-            {(value) => (
-              <>
-                <span class="text-11-regular text-text-weak">
-                  {value().candidateCount}/{value().scanned}
-                </span>
-                <Button
-                  size="small"
-                  variant="primary"
-                  disabled={state.loading || value().candidateCount === 0}
-                  onClick={apply}
-                >
-                  {c().apply}
-                </Button>
-              </>
-            )}
-          </Show>
-        </div>
-        <Show when={state.governance}>
-          {(value) => (
-            <div class="flex max-h-64 flex-col gap-2 overflow-auto">
-              <For each={value().candidates}>
-                {(item) => (
-                  <div class="rounded-md bg-background-weak p-3 text-11-regular">
-                    <div class="text-text-strong">{item.contentPreview}</div>
-                    <div class="mt-1 text-text-weak">
-                      {item.reason} · {item.source} · {item.id}
-                    </div>
-                  </div>
-                )}
-              </For>
-            </div>
-          )}
-        </Show>
-        <h3 class="text-13-medium text-text-strong">{c().recentMemories}</h3>
-        <For each={state.memory?.recent ?? []}>
-          {(item) => (
-            <div class="flex flex-col gap-3 rounded-md bg-background-weak p-3" data-memory-id={item.id}>
-              <div class="flex items-start justify-between gap-3">
-                <div class="min-w-0">
-                  <div class="text-11-regular text-text-strong">{item.content}</div>
-                  <div class="mt-1 text-10-regular text-text-weak">
-                    {sourceLabel(item.source)} · {item.type} · {item.id}
-                  </div>
-                </div>
-                <div class="flex shrink-0 flex-wrap justify-end gap-1">
-                  <Button
-                    size="small"
-                    variant="ghost"
-                    disabled={state.loading}
-                    onClick={() => void loadCorrectionHistory(item.id)}
-                  >
-                    {c().history}
-                  </Button>
-                  <Show
-                    when={!item.source.startsWith("quarantined")}
-                    fallback={
-                      <Button
-                        size="small"
-                        variant="ghost"
-                        disabled={item.source === "quarantined" || state.loading}
-                        onClick={() => restore(item)}
-                      >
-                        {c().restore}
-                      </Button>
-                    }
-                  >
-                    <Button
-                      size="small"
-                      variant="secondary"
-                      disabled={state.loading}
-                      onClick={() => beginCorrection(item)}
-                    >
-                      {c().correctMemory}
-                    </Button>
-                  </Show>
-                </div>
-              </div>
-              <Show when={state.correctingID === item.id}>
-                <div class="flex flex-col gap-2 rounded-md border border-border-weak-base bg-background-base p-3">
-                  <textarea
-                    class="min-h-20 rounded-md border border-border-weak-base bg-background-base p-3 text-12-regular"
-                    aria-label={c().content}
-                    value={state.correctionContent}
-                    onInput={(event) => setState("correctionContent", event.currentTarget.value)}
-                  />
-                  <TextField
-                    label={c().correctionReason}
-                    value={state.correctionReason}
-                    onChange={(value) => setState("correctionReason", value)}
-                  />
-                  <div class="flex justify-end gap-2">
-                    <Button size="small" variant="ghost" onClick={cancelCorrection}>
-                      {c().cancel}
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="primary"
-                      disabled={
-                        state.loading ||
-                        !state.correctionContent.trim() ||
-                        !state.correctionReason.trim() ||
-                        state.correctionContent.trim() === item.content
-                      }
-                      onClick={saveCorrection}
-                    >
-                      {c().saveCorrection}
-                    </Button>
-                  </div>
-                </div>
-              </Show>
-              <Show when={state.historyMemoryID === item.id && state.correctionHistory}>
-                <div class="flex flex-col gap-2 rounded-md border border-border-weak-base bg-background-base p-3">
-                  <Show when={(state.correctionHistory?.count ?? 0) > 0} fallback={<p>{c().noData}</p>}>
-                    <For each={state.correctionHistory?.items ?? []}>
-                      {(correction) => (
-                        <div class="flex items-start justify-between gap-3 text-11-regular">
-                          <div class="min-w-0">
-                            <div class="text-text-strong">{correction.reason}</div>
-                            <div class="mt-1 text-text-weak">
-                              {correctionStatusLabel(correction.status)} · {correction.id}
-                            </div>
-                          </div>
-                          <Button
-                            size="small"
-                            variant="ghost"
-                            disabled={state.loading || correction.status !== "active"}
-                            onClick={() => undoCorrection(correction.id, correction.successorMemoryID)}
-                          >
-                            {c().undo}
-                          </Button>
-                        </div>
-                      )}
-                    </For>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          )}
-        </For>
-      </article>
-      <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3">
-        <h3 class="text-13-medium text-text-strong">{c().learning}</h3>
-        <div class="grid gap-3 md:grid-cols-3">
-          <Metric label={c().turns} value={state.learning?.totalTurns ?? "—"} />
-          <Metric
-            label={c().successRate}
-            value={state.learning ? `${Math.round(state.learning.successRate * 100)}%` : "—"}
-          />
-          <Metric label={c().patterns} value={state.learning?.patternCount ?? "—"} />
-        </div>
-        <Show when={state.learning?.impact.caveat}>
-          <p class="text-11-regular text-text-weak">{c().learningCaveat}</p>
-        </Show>
-        <For each={state.learning?.recent ?? []}>
-          {(item) => (
-            <div class="flex items-start justify-between gap-3 rounded-md bg-background-weak p-3">
-              <div class="min-w-0 text-11-regular">
-                <div class="text-text-strong">{item.userInput}</div>
-                <div class="mt-1 text-text-weak">
-                  {item.success ? "success" : item.errorType || "failed"} · {item.route}
-                </div>
-              </div>
-              <Button size="small" variant="ghost" onClick={() => undo(item.id)}>
-                {c().undo}
-              </Button>
-            </div>
-          )}
-        </For>
-      </article>
-      <article class="flex flex-col gap-3 rounded-md border border-border-weak-base p-3">
-        <h3 class="text-13-medium text-text-strong">{c().feedback}</h3>
-        <div class="grid gap-3 md:grid-cols-2">
-          <Metric label={c().total} value={state.feedbackSummary?.total ?? "—"} />
-          <Metric label={c().average} value={state.feedbackSummary?.averageRating?.toFixed(1) ?? "—"} />
-        </div>
-        <For each={state.feedback?.items ?? []}>
-          {(item) => (
-            <div class="flex items-start justify-between gap-3 rounded-md bg-background-weak p-3">
-              <div class="min-w-0 text-11-regular">
-                <div class="text-text-strong">{item.message}</div>
-                <div class="mt-1 text-text-weak">
-                  {item.category} · {item.rating}/5
-                </div>
-              </div>
-              <Button size="small" variant="ghost" onClick={() => removeFeedback(item.id)}>
-                {c().delete}
-              </Button>
-            </div>
-          )}
-        </For>
-      </article>
+      <ManagementViews
+        label={c().memoryLearning}
+        views={memoryViews}
+        openView={props.openView}
+        onOpenViewConsumed={props.onOpenViewConsumed}
+      />
     </section>
   )
 }

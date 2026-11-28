@@ -16,6 +16,7 @@ import { Location } from "../location"
 import { lazy } from "../util/lazy"
 import { Ignore } from "./ignore"
 import { Protected } from "./protected"
+import { watchWindows, windowsIgnored } from "./windows-watcher"
 
 declare const ARFORGE_LIBC: string | undefined
 
@@ -36,7 +37,6 @@ const watcher = lazy((): typeof import("@parcel/watcher") | undefined => {
 })
 
 function getBackend() {
-  if (process.platform === "win32") return "windows"
   if (process.platform === "darwin") return "fs-events"
   if (process.platform === "linux") return "inotify"
 }
@@ -48,7 +48,7 @@ function protecteds(dir: string) {
   })
 }
 
-export const hasNativeBinding = () => !!watcher()
+export const available = () => process.platform === "win32" || !!watcher()
 
 export interface Interface {}
 
@@ -59,9 +59,10 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     if (yield* Flag.ARFORGE_EXPERIMENTAL_DISABLE_FILEWATCHER) return Service.of({})
 
+    const windows = process.platform === "win32"
     const backend = getBackend()
     const location = yield* Location.Service
-    if (!backend) {
+    if (!backend && !windows) {
       yield* Effect.logError("watcher backend not supported", {
         directory: location.directory,
         platform: process.platform,
@@ -69,15 +70,39 @@ const layer = Layer.effect(
       return Service.of({})
     }
 
-    const w = watcher()
-    if (!w) return Service.of({})
+    // The Windows addon can fault while closing a location. Use Node's file
+    // watcher there without loading the addon into the utility process.
+    const w = windows ? undefined : watcher()
+    if (!windows && !w) return Service.of({})
 
-    yield* Effect.logInfo("watcher backend", { directory: location.directory, platform: process.platform, backend })
+    yield* Effect.logInfo("watcher backend", {
+      directory: location.directory,
+      platform: process.platform,
+      backend: windows ? "node-fs" : backend,
+    })
     const events = yield* EventV2.Service
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
+    const publish = (file: string, event: "add" | "change" | "unlink") =>
+      runFork(events.publish(Event.Updated, { file, event }))
+    const subscribeWindows = (directory: string, options: Parameters<typeof watchWindows>[1]) =>
+      Effect.acquireRelease(
+        Effect.try({
+          try: () => watchWindows(directory, options, publish, (error) => {
+            runFork(Effect.logError("watcher error", { directory, error }))
+          }),
+          catch: (error) => error,
+        }),
+        (subscription) =>
+          Effect.tryPromise(() => subscription.close()).pipe(
+            Effect.catch((error) => Effect.logError("failed to close watcher", { directory, error })),
+          ),
+      ).pipe(
+        Effect.asVoid,
+        Effect.catch((error) => Effect.logError("failed to subscribe", { directory, error })),
+      )
     const subscriptions: ParcelWatcher.AsyncSubscription[] = []
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => Promise.allSettled(subscriptions.map((subscription) => subscription.unsubscribe()))),
@@ -85,13 +110,14 @@ const layer = Layer.effect(
 
     const callback: ParcelWatcher.SubscribeCallback = (_error, updates) => {
       for (const update of updates) {
-        if (update.type === "create") runFork(events.publish(Event.Updated, { file: update.path, event: "add" }))
-        if (update.type === "update") runFork(events.publish(Event.Updated, { file: update.path, event: "change" }))
-        if (update.type === "delete") runFork(events.publish(Event.Updated, { file: update.path, event: "unlink" }))
+        if (update.type === "create") publish(update.path, "add")
+        if (update.type === "update") publish(update.path, "change")
+        if (update.type === "delete") publish(update.path, "unlink")
       }
     }
 
     const subscribe = (directory: string, ignore: string[]) => {
+      if (!w || !backend) return Effect.void
       const pending = w.subscribe(directory, callback, { ignore, backend })
       return Effect.promise(() => pending).pipe(
         Effect.tap((subscription) => Effect.sync(() => subscriptions.push(subscription))),
@@ -107,8 +133,11 @@ const layer = Layer.effect(
       .filter((entry): entry is Config.Document => entry.type === "document")
       .flatMap((item) => item.info.watcher?.ignore ?? [])
     if (location.vcs && (yield* Flag.ARFORGE_EXPERIMENTAL_FILEWATCHER)) {
+      const ignore = [...Ignore.PATTERNS, ...config, ...protecteds(location.directory)]
       yield* Effect.forkScoped(
-        subscribe(location.directory, [...Ignore.PATTERNS, ...config, ...protecteds(location.directory)]),
+        windows
+          ? subscribeWindows(location.directory, { ignored: windowsIgnored(location.directory, ignore) })
+          : subscribe(location.directory, ignore),
       )
     }
 
@@ -116,10 +145,22 @@ const layer = Layer.effect(
       const resolved = (yield* git.repo.discover(location.directory))?.gitDirectory
       const vcs = resolved ? yield* fs.realPath(resolved).pipe(Effect.catch(() => Effect.succeed(resolved))) : undefined
       if (vcs && !config.includes(".git") && !config.includes(vcs) && (!resolved || !config.includes(resolved))) {
-        const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([])))).flatMap(
-          (entry) => (entry.name === "HEAD" ? [] : [entry.name]),
-        )
-        yield* Effect.forkScoped(subscribe(vcs, ignore))
+        if (windows) {
+          const root = path.resolve(vcs).toLowerCase()
+          const head = path.join(root, "head")
+          yield* Effect.forkScoped(subscribeWindows(vcs, {
+            depth: 0,
+            ignored: (file) => {
+              const candidate = path.resolve(file).toLowerCase()
+              return candidate !== root && candidate !== head
+            },
+          }))
+        } else {
+          const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([])))).flatMap(
+            (entry) => (entry.name === "HEAD" ? [] : [entry.name]),
+          )
+          yield* Effect.forkScoped(subscribe(vcs, ignore))
+        }
       }
     }
 
