@@ -75,11 +75,23 @@ jobs:
         env:
           NO_COLOR: "1"
         run: python -m pytest -q
+      - name: Prepare an isolated profile for Linux CLI smoke checks
+        if: runner.os == 'Linux'
+        run: |
+          smoke_home=$(mktemp -d "$RUNNER_TEMP/arforge-cli-smoke.XXXXXX")
+          smoke_key=$(python -c 'import secrets; print(secrets.token_hex(32))')
+          printf '::add-mask::%s\n' "$smoke_key"
+          printf 'ARFORGE_HOME=%s\n' "$smoke_home" >> "$GITHUB_ENV"
+          printf 'ARFORGE_SECRET_MASTER_KEY=%s\n' "$smoke_key" >> "$GITHUB_ENV"
       # Declaration audit only; runtime replay and evaluation run in their own job.
       - name: Audit static capability declarations through the TS CLI
+        env:
+          ARFORGE_DB: ":memory:"
         run: node bin/arforge.js capabilities evaluate --json
       - name: Verify TS launcher/runtime version agreement
-        run: node bin/arforge.js doctor --json
+        env:
+          ARFORGE_DB: ":memory:"
+        run: node bin/arforge.js doctor --no-require-postgres --json
 
   typescript-quality:
     name: TypeScript lint and brand contracts

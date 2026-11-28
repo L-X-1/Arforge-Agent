@@ -140,7 +140,10 @@ const listSourceFiles = async (root: string): Promise<string[]> => {
       )
         continue
       if (entry.isDirectory()) await visit(full)
-      else if (entry.isFile() && (lower.endsWith(".ts") || lower.endsWith(".tsx")) && !lower.endsWith(".d.ts"))
+      else if (
+        entry.isFile() && (lower.endsWith(".ts") || lower.endsWith(".tsx")) &&
+        !lower.endsWith(".d.ts") && !lower.endsWith(".test-child.ts")
+      )
         result.push(full)
     }
   }

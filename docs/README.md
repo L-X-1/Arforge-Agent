@@ -17,3 +17,5 @@
 | 准备评测和发布 | [评测与 staging](EVAL-STAGING-CI-OPERATIONS.md) · [发布操作](RELEASE_OPERATIONS_RUNBOOK.md) · [事故处理](INCIDENT_RESPONSE_RUNBOOK.md) · [依赖归属](DEPENDENCY_ATTRIBUTION_POLICY.md) | 手册列出流程与所需证据；某个版本的结论取决于该版本的实际运行记录 |
 
 `specs/` 存放契约和阶段设计，`openspec/` 存放提案及规格。`docs/rfc/` 记录设计讨论，`docs/implementation/` 记录专项实施，`docs/evidence/` 与 `docs/ui-redesign/` 中的材料有各自的采集范围。查“当前怎么工作”时，从实现和测试反查；查“为什么这样设计”时，再结合当时的提案和评审记录。[规格目录](../specs/) · [OpenSpec](../openspec/) · [RFC](rfc/) · [实施记录](implementation/)
+
+在仓库根目录执行 `bun test ./script` 可以检查迁移账本、运行器归属和源码快照。命令行迁移审查使用当前工作树的文件和 Git 状态。先运行 `bun script/arforge-migration-freshness.ts generate-source-snapshot --root . --write` 生成本地快照，再运行 `bun run audit:migration-freshness`。源码快照绑定生成时的 HEAD，仅用于对应工作树的复核。

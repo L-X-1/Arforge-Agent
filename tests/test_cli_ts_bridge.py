@@ -6,6 +6,7 @@ import ast
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,13 @@ try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10 CI uses the already locked dependency.
     import tomli as tomllib
+
+
+@pytest.fixture(autouse=True)
+def isolated_bridge_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give both bridge invocations the same per-test key on hosts without DPAPI."""
+    if os.name != "nt":
+        monkeypatch.setenv("ARFORGE_SECRET_MASTER_KEY", secrets.token_hex(32))
 
 
 def _target_bun(root: Path) -> Path:
@@ -2530,6 +2538,10 @@ def test_python_module_sandbox_status_uses_the_ts_owner_without_running_a_task(t
         # backend remains visible instead of being treated as full isolation.
         "ARFORGE_SANDBOX_DISABLE_WINDOWS_NATIVE": "1",
     }
+    if os.name != "nt":
+        # Both entrypoints use absolute executables. Keep optional host sandbox
+        # tools out of this test's subprocesses so they exercise the same case.
+        env["PATH"] = str(bun.parent)
     argv = [
         "sandbox-status",
         "--workspace",

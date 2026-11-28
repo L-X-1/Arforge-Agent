@@ -14,12 +14,13 @@ from arforge.security_guard import (
 
 
 def test_inventory_reads_metadata_only(tmp_path):
-    (tmp_path / ".env").write_text("SECRET=value", encoding="utf-8")
-    logs = tmp_path / "logs"
-    logs.mkdir()
+    profile = tmp_path / "profile"
+    logs = profile / "logs"
+    logs.mkdir(parents=True)
+    (profile / ".env").write_text("SECRET=value", encoding="utf-8")
     (logs / "arforge.log").write_text("safe", encoding="utf-8")
 
-    result = data_inventory(tmp_path)
+    result = data_inventory(profile)
 
     assert result["files"] == 2
     assert result["credentials_present"] is True

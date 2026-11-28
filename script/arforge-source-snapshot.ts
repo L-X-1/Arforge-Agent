@@ -110,7 +110,14 @@ async function inputEntry(root: string, relative: string, gitStatus: string): Pr
     try {
       const before = await handle.stat()
       const hash = createHash("sha256")
-      for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk)
+      const buffer = Buffer.allocUnsafe(64 * 1024)
+      // Read through the owned handle so there is no stream lifetime to drain
+      // after a file is hashed, including on Bun for Windows.
+      while (true) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+        if (bytesRead === 0) break
+        hash.update(buffer.subarray(0, bytesRead))
+      }
       const after = await handle.stat()
       await safeFile(root, relative)
       const current = await lstat(file)

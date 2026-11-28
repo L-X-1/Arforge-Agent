@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { rejects } from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
@@ -12,8 +12,21 @@ import {
   writeSourceSnapshot,
 } from "./arforge-source-snapshot"
 
+const ownedDirectories: string[] = []
+async function temporaryDirectory(prefix: string) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), prefix))
+  ownedDirectories.push(directory)
+  return directory
+}
+
+afterEach(async () => {
+  for (const directory of ownedDirectories.splice(0)) {
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arforge-source-snapshot-"))
+  const root = await temporaryDirectory("arforge-source-snapshot-")
   execFileSync("git", ["init", "--quiet"], { cwd: root })
   await mkdir(path.join(root, "src"))
   await writeFile(path.join(root, "src/中文 with spaces.ts"), "export const value = 1\n")
@@ -102,7 +115,7 @@ test("malformed or tampered snapshots fail closed", async () => {
 
 test("refuses linked parent directories rather than reading or writing outside the root", async () => {
   const root = await fixture()
-  const outside = await mkdtemp(path.join(os.tmpdir(), "arforge-snapshot-outside-"))
+  const outside = await temporaryDirectory("arforge-snapshot-outside-")
   await writeFile(path.join(outside, "secret.ts"), "outside-secret")
   await symlink(outside, path.join(root, "linked"), process.platform === "win32" ? "junction" : "dir")
   await rejects(buildSourceSnapshot(root), /link/)

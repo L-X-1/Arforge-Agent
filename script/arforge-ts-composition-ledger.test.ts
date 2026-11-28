@@ -41,6 +41,8 @@ const validFiles = {
   ].join("\n"),
   "packages/arforge/src/session/execution-formal.ts":
     "import { SessionRunner } from '@arforge-ai/core/session/runner'\nexport const run = SessionRunner.Service\n",
+  "packages/server/src/runtime.test-child.ts":
+    "export const layer = AppNodeBuilder.build(AppNodeBuilder.node, [[SessionExecution.node, stub]])\n",
 }
 
 test("deterministic topology artifact records a single service binding and canonical Formal adapter", async () => {
@@ -50,6 +52,7 @@ test("deterministic topology artifact records a single service binding and canon
   expect(canonicalJson(first)).toBe(canonicalJson(second))
   expect(first.composition_root_count).toBe(1)
   expect(first.composition_binding_count).toBe(1)
+  expect(first.source_files.some((file) => file.path.endsWith(".test-child.ts"))).toBe(false)
   expect(first.invariants.composition_bindings_have_one_provider).toBe(true)
   expect(first.invariants.no_external_runner_service_use).toBe(true)
   expect(first.contract.transitional_runner_paths).toEqual([])

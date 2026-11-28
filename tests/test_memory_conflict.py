@@ -102,13 +102,14 @@ def test_sanitize_removes_control_chars_and_trims():
     assert sanitize("\u0000abc\u007f  def\u000b") == "abc  def"
 
 
-def test_canonical_path_windows_rules():
-    if sys.platform == "win32":
-        assert canonical_path("C:\\Work\\Repo\\") == "c:/work/repo"
-        assert canonical_path("///") == "/"
-        assert canonical_path("") == "/"
-    else:
-        assert canonical_path("/Work/Repo/") == "/work/repo"
+def test_canonical_path_uses_platform_case_rules(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert canonical_path("C:\\Work\\Repo\\") == "c:/work/repo"
+    assert canonical_path("///") == "/"
+    assert canonical_path("") == "/"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert canonical_path("/Work/Repo/") == "/Work/Repo"
 
 
 def test_detect_claim_conflicts_true_conflict():
